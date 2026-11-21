@@ -44,6 +44,24 @@ export function useDockPanels() {
     }
   }, []);
  
+  /** Show the Script Editor dock tab, next to the Preview (the default place). */
+  const openScriptEditorPanel = useCallback(() => {
+    const api = dockApiRef.current;
+    if (!api) return;
+    const existing = api.panels.find((p) => p.component === 'scriptEditor');
+    if (existing) {
+      existing.api.setActive();
+      return;
+    }
+    const refPanel = api.getPanel('preview') || api.panels[0];
+    api.addPanel({
+      id: 'scriptEditor',
+      component: 'scriptEditor',
+      title: getDockWindowTitle('scriptEditor'),
+      position: refPanel ? { direction: 'within', referencePanel: refPanel } : undefined,
+    });
+  }, []);
+
   const addNewPanelInstance = useCallback((componentName, defaultTitle) => {
     const api = dockApiRef.current;
     if (!api) return;
@@ -124,6 +142,7 @@ export function useDockPanels() {
     setResetLayout,
     handleResetLayout,
     openOrFocusPanel,
+    openScriptEditorPanel,
     addNewPanelInstance,
     popoutActivePanel,
     floatActivePanel,

@@ -10,7 +10,7 @@ import {
   List, TrendingUp, Maximize2, Eraser,
 } from 'lucide-react';
 import {
-  TRANSFORM_FIELD_GROUPS, TEXT_RENDERER_FIELDS,
+  getTransformFieldGroups, TEXT_RENDERER_FIELDS,
   CAMERA_FIELDS, SHAPE_RENDERER_FIELDS,
 } from '../inspector/InspectorField';
 import { extractScriptProps } from '../../engine/scriptRunner';
@@ -82,7 +82,7 @@ const MAX_PPS = 240;
  */
 function fieldSchemaForComponent(component, scripts) {
   if (component.type === 'Transform') {
-    return TRANSFORM_FIELD_GROUPS.flatMap((g) => g.fields);
+    return getTransformFieldGroups(Boolean(component.is3D)).flatMap((g) => g.fields);
   }
   if (component.type === 'TextRenderer') {
     return TEXT_RENDERER_FIELDS;
@@ -239,7 +239,7 @@ export const Dopesheet = memo(function Dopesheet({
         // animatable field. `fields` is the same list without labels, which the
         // summary row, snapping and selection code below rely on.
         let items = component.type === 'Transform'
-          ? buildTransformItems(TRANSFORM_FIELD_GROUPS)
+          ? buildTransformItems(getTransformFieldGroups(Boolean(component.is3D)))
           : buildFieldItems(fieldSchemaForComponent(component, scripts));
 
         // Every parameter of the component, before the Keyframed Only filter hides some.
@@ -272,7 +272,7 @@ export const Dopesheet = memo(function Dopesheet({
       .filter((c) => c.type !== 'AudioSource' && c.type !== 'VideoRenderer')
       .map((component) => {
         const items = component.type === 'Transform'
-          ? buildTransformItems(TRANSFORM_FIELD_GROUPS)
+          ? buildTransformItems(getTransformFieldGroups(Boolean(component.is3D)))
           : buildFieldItems(fieldSchemaForComponent(component, scripts));
         return {
           trackKey: trackKeyFor(component),

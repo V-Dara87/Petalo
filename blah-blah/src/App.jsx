@@ -5,6 +5,8 @@ import { useMediaAssets } from './hooks/useMediaAssets';
 import { useSharedLibrary } from './hooks/useSharedLibrary';
 import { useSharedLibraryActions } from './hooks/useSharedLibraryActions';
 import { useDockPanels } from './hooks/useDockPanels';
+import { useScriptEditorWorkspace } from './hooks/useScriptEditorWorkspace';
+import { ScriptEditorWorkspaceContext } from './dock/ScriptEditorWorkspaceContext';
 import { useProjectPersistence } from './hooks/useProjectPersistence';
 import { useProjectAutosave } from './hooks/useProjectAutosave';
 import { useAiBridgeListener } from './hooks/useAiBridgeListener';
@@ -166,6 +168,7 @@ export function App() {
     setResetLayout,
     handleResetLayout,
     openOrFocusPanel,
+    openScriptEditorPanel,
     addNewPanelInstance,
     popoutActivePanel,
     floatActivePanel,
@@ -185,8 +188,6 @@ export function App() {
   // Modals
   const [isNewProjectOpen, setIsNewProjectOpen] = useState(false);
   const [isProjectJsonOpen, setIsProjectJsonOpen] = useState(false);
-  const [isScriptEditorOpen, setIsScriptEditorOpen] = useState(false);
-  const [editingScript, setEditingScript] = useState(null);
   const [isScriptDocsOpen, setIsScriptDocsOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -369,10 +370,34 @@ export function App() {
  
   // useCallback so the stable half of the editor context (see the context
   // split below) keeps its identity across renders.
+  // Script Editor workspace: which Scripts are open, as dock tabs or in the
+  // modal (rules: engine/scriptEditorSession.js). A Script opens in the dock
+  // tab next to the preview; opening one that is already open focuses it.
+  const scriptEditor = useScriptEditorWorkspace({
+    scripts,
+    showDockPanel: openScriptEditorPanel,
+  });
+  const { openScript: openScriptInEditor } = scriptEditor;
   const handleOpenScriptEditor = useCallback((script) => {
-    setEditingScript(script);
-    setIsScriptEditorOpen(true);
-  }, []);
+    openScriptInEditor(script);
+  }, [openScriptInEditor]);
+  const scriptEditorWorkspaceValue = useMemo(
+    () => ({ ...scriptEditor, onSaveScript: handleSaveScript }),
+    [scriptEditor, handleSaveScript],
+  );
+  const modalScript = scriptEditor.modalScriptId
+    ? (scripts || []).find((s) => s.id === scriptEditor.modalScriptId) || null
+    : null;
+  const { forceClose: closeScriptEditorTab, moveScript: moveScriptEditorTab, setDirty: setScriptEditorDirty } = scriptEditor;
+  const handleCloseModalScript = useCallback(() => {
+    if (scriptEditor.modalScriptId) closeScriptEditorTab(scriptEditor.modalScriptId);
+  }, [scriptEditor.modalScriptId, closeScriptEditorTab]);
+  const handleMoveModalScriptToDock = useCallback(() => {
+    if (scriptEditor.modalScriptId) moveScriptEditorTab(scriptEditor.modalScriptId, 'dock');
+  }, [scriptEditor.modalScriptId, moveScriptEditorTab]);
+  const handleModalScriptDirty = useCallback((dirty) => {
+    if (scriptEditor.modalScriptId) setScriptEditorDirty(scriptEditor.modalScriptId, dirty);
+  }, [scriptEditor.modalScriptId, setScriptEditorDirty]);
  
   const handleOpenSilenceRemover = useCallback((clipId) => {
     setSilenceTarget({ type: 'clip', id: clipId });
@@ -962,7 +987,9 @@ export function App() {
         <EditorDataContext.Provider value={editorData}>
           <EditorStoreContext.Provider value={editorStore}>
             <EditorContext.Provider value={editorContextValue}>
-              <DockLayout />
+              <ScriptEditorWorkspaceContext.Provider value={scriptEditorWorkspaceValue}>
+                <DockLayout />
+              </ScriptEditorWorkspaceContext.Provider>
             </EditorContext.Provider>
           </EditorStoreContext.Provider>
         </EditorDataContext.Provider>
@@ -988,9 +1015,13 @@ export function App() {
       />
  
       <ScriptEditorModal
-        isOpen={isScriptEditorOpen}
-        onClose={() => setIsScriptEditorOpen(false)}
-        script={editingScript}
+        isOpen={Boolean(modalScript)}
+        onClose={handleCloseModalScript}
+        onMove={handleMoveModalScriptToDock}
+        onDirtyChange={handleModalScriptDirty}
+        drafts={scriptEditor.drafts}
+        script={modalScript}
+        diskCode={modalScript ? modalScript.code : undefined}
         onSaveScript={handleSaveScript}
       />
  

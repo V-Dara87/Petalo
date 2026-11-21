@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isKeyframeableField, buildTransformItems, buildFieldItems } from './dopesheetTree.js';
-import { TRANSFORM_FIELD_GROUPS } from '../../engine/transformSchema.js';
+import { TRANSFORM_FIELD_GROUPS, getTransformFieldGroups } from '../../engine/transformSchema.js';
 
 const num = (name, extra = {}) => ({ name, type: 'number', defaultVal: 0, ...extra });
 
@@ -21,6 +21,21 @@ test('Transform is a flat list with plain labels', () => {
   ]);
   assert.deepEqual(items.map((i) => i.field.name), [
     'x', 'y', 'rotation', 'scaleX', 'scaleY', 'pivotX', 'pivotY', 'opacity', 'speed',
+  ]);
+});
+
+test('3D Transform lists Z, rotation X/Y, scale Z and pivot Z', () => {
+  const items = buildTransformItems(getTransformFieldGroups(true));
+  assert.deepEqual(items.map((i) => i.label), [
+    'X', 'Y', 'Z',
+    'Rotation X°', 'Rotation Y°', 'Rotation Z°',
+    'Scale X', 'Scale Y', 'Scale Z',
+    'Pivot X', 'Pivot Y', 'Pivot Z',
+    'Opacity', 'Speed',
+  ]);
+  assert.deepEqual(items.map((i) => i.field.name), [
+    'x', 'y', 'z', 'rotationX', 'rotationY', 'rotation',
+    'scaleX', 'scaleY', 'scaleZ', 'pivotX', 'pivotY', 'pivotZ', 'opacity', 'speed',
   ]);
 });
 

@@ -14,6 +14,7 @@ import {
   PackageManagerDockPanel,
 } from './panels';
 import { useEditorActions } from './EditorContext';
+import { ScriptEditorDockPanel } from './ScriptEditorDockPanel';
 import { NotesDockPanel } from '../components/notes/NotesPanel';
 import { NotesSync } from '../components/notes/NotesSync';
 import { popoutGroup, closeEmptyPopoutGroups } from './popoutGroup';
@@ -42,6 +43,7 @@ const DOCK_COMPONENTS = {
   console: ConsoleDockPanel,
   packageManager: PackageManagerDockPanel,
   notes: NotesDockPanel,
+  scriptEditor: ScriptEditorDockPanel,
   // Fallbacks for removed tabs from previous builds
   clips: FallbackPanel,
 };

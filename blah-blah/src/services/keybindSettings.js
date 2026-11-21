@@ -61,6 +61,10 @@ export const SHORTCUT_ACTIONS = [
   { id: 'gizmoToolMove', label: 'Gizmo Move Tool', group: 'Tools', default: 'W' },
   { id: 'gizmoToolRotate', label: 'Gizmo Rotate Tool', group: 'Tools', default: 'E' },
   { id: 'gizmoToolScale', label: 'Gizmo Scale Tool', group: 'Tools', default: 'R' },
+
+  // Script Editor
+  // Handled by components/modals/ScriptEditorModal.jsx (a plain drag on a number scrubs it).
+  { id: 'toggleScrubMode', label: 'Toggle Scrub Mode', group: 'Script Editor', default: 'Ctrl+Shift+M' },
 ];
  
 const DEFAULT_BINDINGS = Object.fromEntries(
