@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -43,6 +43,7 @@ export function FxSlots({
   const [picker, setPicker] = useState(null);
   const [busy, setBusy] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [pendingOpenId, setPendingOpenId] = useState(null);
   const [error, setError] = useState(null);
   const disabled = !vstEnabled || !projectFolderHandle;
   const disabledReason = !projectFolderHandle
@@ -60,15 +61,20 @@ export function FxSlots({
     setBusy(true);
     try {
       const created = createFxSlot(plugin);
+      // Throws when the Plugin cannot be prepared; nothing is added in that
+      // case, so a broken Plugin never sits on the track waiting to fail.
       const state = await ensureFxStateFile({ projectFolderHandle, slot: created });
-      const slot = state ? { ...created, ...state } : created;
+      if (!state?.stateFile) throw new Error('the plugin state file could not be prepared');
+      const slot = { ...created, ...state };
       update({ fx: [...slots, slot].slice(0, MAX_FX_SLOTS) });
       setPicker(null);
       setError(null);
+      // Open its editor as soon as the track patch lands (see effect below).
+      setPendingOpenId(slot.id);
     } catch (err) {
       console.warn('Could not add VST3 insert:', err);
       setPicker(null);
-      setError(`Could not add plugin: ${String(err?.message || err)}`);
+      setError(`${plugin?.name || 'Plugin'} was not added: ${String(err?.message || err)}`);
     } finally {
       setBusy(false);
     }
@@ -104,6 +110,16 @@ export function FxSlots({
       setEditingId(null);
     }
   }, [disabled, onOpenEditor, track?.id]);
+
+  // Adding an Insert opens its editor without a second click. The track patch
+  // that carries the new slot lands one render later, so wait for it.
+  useEffect(() => {
+    if (!pendingOpenId) return;
+    const slot = slots.find((item) => item.id === pendingOpenId);
+    if (!slot) return;
+    setPendingOpenId(null);
+    handleEdit(slot);
+  }, [pendingOpenId, slots, handleEdit]);
 
   const status = entry?.status;
   const statusClass = entry?.active ? 'is-ready' : status === 'error' ? 'is-error' : status ? 'is-pending' : 'is-dry';
@@ -187,6 +203,12 @@ export function FxSlots({
           onClick={() => setError(null)}
         >
           {error}
+        </div>
+      )}
+
+      {entry?.status === 'error' && entry?.error && (
+        <div className="fx-slots-error" role="alert" title={entry.error}>
+          Insert chain failed — this track plays dry. {entry.error}
         </div>
       )}
 

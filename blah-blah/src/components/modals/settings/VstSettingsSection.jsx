@@ -8,6 +8,7 @@ import {
   getVstScanDirs,
   loadVstScanCache,
   removeVstScanDir,
+  retryVstPlugin,
   scanVstPluginsCached,
 } from '../../../services/vstScanCache';
 import { clearVstCache, getVstCacheStats } from '../../../services/trackFxBounce';
@@ -29,6 +30,8 @@ export function VstSettingsSection() {
   const [cache, setCache] = useState(() => loadVstScanCache());
   const [dirs, setDirs] = useState(() => getVstScanDirs());
   const [stats, setStats] = useState({ bytes: 0, files: 0 });
+  const [cacheLimitMb, setCacheLimitMb] = useState(() => loadAudioSettings().vstCacheLimitMb);
+  const [retryingPath, setRetryingPath] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -90,6 +93,31 @@ export function VstSettingsSection() {
     setStats(await getVstCacheStats());
   }, []);
 
+  const handleCacheLimit = useCallback((value) => {
+    const next = updateAudioSettings({ vstCacheLimitMb: Number(value) });
+    setCacheLimitMb(next.vstCacheLimitMb);
+  }, []);
+
+  const handleRetry = useCallback(async (path) => {
+    setRetryingPath(path);
+    setError(null);
+    try {
+      const next = await retryVstPlugin(path);
+      setCache(next);
+      setStats(await getVstCacheStats());
+    } catch (err) {
+      setError(err?.message || String(err));
+    } finally {
+      setRetryingPath(null);
+    }
+  }, []);
+
+  const skipped = cache.failed || [];
+  const effectCount = (cache.plugins || []).filter(
+    (plugin) => plugin.category === 'effect' || plugin.category === 'analyzer' || plugin.category === 'tool'
+  ).length;
+  const instrumentCount = (cache.plugins || []).length - effectCount;
+
   return (
     <div className="settings-vst-section">
       <div className="settings-section-heading">Plugins</div>
@@ -122,7 +150,9 @@ export function VstSettingsSection() {
 
       <div className="settings-vst-toolbar">
         <span className="settings-vst-summary">
-          {cache.plugins?.length || 0} effect{cache.plugins?.length === 1 ? '' : 's'} · {formatScanAge(cache.scannedAt)}
+          {effectCount} effect{effectCount === 1 ? '' : 's'}
+          {instrumentCount > 0 ? ` · ${instrumentCount} instrument${instrumentCount === 1 ? '' : 's'}` : ''}
+          {' · '}{formatScanAge(cache.scannedAt)}
         </span>
         <div className="settings-vst-actions">
           <button type="button" className="btn-secondary btn-xs" onClick={() => handleScan(true)} disabled={!enabled || loading || !support?.supported}>
@@ -149,8 +179,44 @@ export function VstSettingsSection() {
         <p className="hint-text-sm">No custom folders. Scanning uses the standard Windows VST3 folders.</p>
       )}
 
+      {skipped.length > 0 && (
+        <div className="settings-vst-skipped">
+          <div className="settings-vst-skipped-head">
+            Skipped plugins ({skipped.length}) — the rest of the list still works
+          </div>
+          {skipped.map((failure) => (
+            <div className="settings-vst-skipped-row" key={failure.path} title={failure.path}>
+              <div className="settings-vst-skipped-text">
+                <span className="settings-vst-skipped-path">{failure.path}</span>
+                <span className="settings-vst-skipped-reason">{failure.reason}</span>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary btn-xs"
+                onClick={() => handleRetry(failure.path)}
+                disabled={retryingPath === failure.path}
+              >
+                <RefreshCw size={11} className={retryingPath === failure.path ? 'settings-spin' : ''} /> Retry
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="settings-vst-cache">
         <span>Bounce cache: {formatBytes(stats.bytes)} · {stats.files} file{stats.files === 1 ? '' : 's'}</span>
+        <label className="settings-vst-limit">
+          Limit
+          <input
+            type="number"
+            min="128"
+            max="8192"
+            step="128"
+            value={cacheLimitMb}
+            onChange={(event) => handleCacheLimit(event.target.value)}
+          />
+          MB
+        </label>
         <button type="button" className="btn-secondary btn-xs" onClick={handleClearCache} disabled={stats.files === 0}>
           <Trash2 size={11} /> Clear
         </button>

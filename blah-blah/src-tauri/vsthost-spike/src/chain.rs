@@ -159,6 +159,9 @@ impl<B: PluginBackend> Chain<B> {
                 }
                 Err(error) => return Err(error),
             };
+            if let Some(warning) = backend.latency_warning(&plugin) {
+                warnings.push(format!("{}: {warning}", descriptor.path.display()));
+            }
             let slot_latency = backend.latency_samples(&plugin);
             latency_samples = latency_samples.saturating_add(slot_latency);
             slots.push(ChainSlot {

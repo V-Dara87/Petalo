@@ -76,6 +76,49 @@ async function fileExists(path) {
   }
 }
 
+function statToken(info) {
+  return {
+    size: Number(info?.size) || 0,
+    mtime: Number(info?.mtime?.getTime?.() ?? info?.mtime) || 0,
+  };
+}
+
+/** Unique, stable binary path inside a Windows `.vst3` bundle. */
+function bundleBinaryPath(pluginPath) {
+  const normalized = String(pluginPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const name = normalized.split('/').pop() || '';
+  if (!/\.vst3$/i.test(name)) return null;
+  const stem = name.replace(/\.vst3$/i, '');
+  return `${normalized}/Contents/x86_64-win/${stem}.vst3`;
+}
+
+/**
+ * Size + modified time for every Plugin a chain uses.
+ *
+ * A `.vst3` bundle is a directory, and a directory's own timestamp does not
+ * change when its binary is updated by an installer, so the inner binary is
+ * measured too. Whatever cannot be read contributes zeros, which keeps the key
+ * stable instead of throwing the bounce away.
+ */
+async function pluginVersionTokens(slots) {
+  const fs = await fsApi();
+  const tokens = [];
+  for (const slot of slots || []) {
+    if (!slot?.pluginPath) continue;
+    const candidates = [slot.pluginPath];
+    const binary = bundleBinaryPath(slot.pluginPath);
+    if (binary) candidates.push(binary);
+    for (const candidate of candidates) {
+      try {
+        tokens.push({ path: candidate, ...statToken(await fs.stat(candidate)) });
+      } catch {
+        tokens.push({ path: candidate, size: 0, mtime: 0 });
+      }
+    }
+  }
+  return tokens;
+}
+
 async function writeBytes(path, bytes) {
   const fs = await fsApi();
   await ensureDir(dirname(path));
@@ -147,6 +190,7 @@ export async function bounceTrackFx({
   if (chain.length === 0) return null;
 
   const ownEntities = (entities || []).filter((entity) => entity?.trackId === track.id);
+  const plugins = await pluginVersionTokens(track.fx || []);
   const key = await fxCacheKey({
     track,
     chain,
@@ -154,6 +198,7 @@ export async function bounceTrackFx({
     duration: renderDuration,
     sampleRate,
     entities: ownEntities,
+    plugins,
     stateToken: (track.fx || []).map((slot) => slot.stateHash || '').join('|'),
   });
   const cacheDir = await cacheRoot();
@@ -208,6 +253,12 @@ export async function bounceTrackFx({
       latencySamples: Number(result?.latencySamples) || 0,
       warnings: Array.isArray(result?.warnings) ? result.warnings : [],
     };
+  } catch (error) {
+    // The process writes the WAV as it renders. A failed chain must not leave
+    // a half-processed file behind for the next call to treat as a cache hit.
+    const fs = await fsApi();
+    await fs.remove(wetPath).catch(() => {});
+    throw error;
   } finally {
     const fs = await fsApi();
     await Promise.all([
@@ -312,19 +363,21 @@ export async function ensureFxStateFile({ projectFolderHandle, slot }) {
   if (!root || !slot?.stateFile) return null;
   const statePath = absoluteStateFile(slot.stateFile, root);
   if (!statePath) return null;
+  await ensureDir(dirname(statePath));
+  // Deliberately no catch: an Insert is only added when its state file could
+  // really be written, so a broken Plugin never lands on a track.
   try {
     await capturePluginState({
       pluginPath: slot.pluginPath,
       classId: slot.classId,
       stateFile: statePath,
     });
-    const fs = await fsApi();
-    const bytes = await fs.readFile(statePath);
-    return { stateFile: slot.stateFile, stateHash: await hashBytes(bytes) };
   } catch (error) {
-    console.warn('Could not create plugin state file:', error);
-    return null;
+    throw new Error(`Could not prepare the plugin (${slot.name || slot.pluginPath}): ${error?.message || error}`);
   }
+  const fs = await fsApi();
+  const bytes = await fs.readFile(statePath);
+  return { stateFile: slot.stateFile, stateHash: await hashBytes(bytes) };
 }
 
 /** Open the native editor and persist the state written on close. */

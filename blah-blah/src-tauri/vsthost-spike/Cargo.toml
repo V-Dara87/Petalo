@@ -11,7 +11,15 @@ publish = false
 [workspace]
 
 [dependencies]
+# The host crates are vendored under src-tauri/vendor so we can apply the
+# host-contract patches real plugins need (ADR 0004). Keep the version pins so
+# an upstream bump is a deliberate edit here and in the vendored Cargo.toml.
 truce-rack = { version = "1.1", default-features = false, features = ["vst3"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hound = "3.5"
+
+[patch.crates-io]
+truce-rack = { path = "../vendor/truce-rack" }
+truce-rack-core = { path = "../vendor/truce-rack-core" }
+truce-rack-vst3 = { path = "../vendor/truce-rack-vst3" }

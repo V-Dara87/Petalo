@@ -4,9 +4,13 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Changing a Plugin file's size or modified time changes the cache key
-- [ ] The prune limit equals the Settings value, and changing the setting changes the limit
-- [ ] Existing caches are rebuilt once without errors
-- [ ] Covered by tests next to the existing cache-key tests
+- [x] Changing a Plugin file's size or modified time changes the cache key
+- [x] The prune limit equals the Settings value, and changing the setting changes the limit
+- [x] Existing caches are rebuilt once without errors
+- [x] Covered by tests next to the existing cache-key tests
+
+## Result
+
+`fxCacheKey` now includes each Plugin's bundle path plus the inner `Contents/x86_64-win/<name>.vst3` size and modified time, so a Plugin update changes the key and invalidates old Wet Bounces. The prune limit is `vstCacheLimitBytes()`, read from the saved `vstCacheLimitMb` setting (default 2048, clamped 128-8192, editable in Settings). Both behaviours are covered by `fxChain.test.js` and `audioSettings.test.js`.

@@ -15,6 +15,7 @@ import {
   pruneVstCache,
 } from '../services/trackFxBounce';
 import { isFxChainActive } from '../utils/fxChain';
+import { vstCacheLimitBytes } from '../services/audioSettings';
 import {
   clearTrackFxEntry,
   getTrackFxState,
@@ -96,8 +97,8 @@ export function useTrackFx({
             duration: result.duration,
             warnings: result.warnings || [],
           });
-          const limitMb = 2048;
-          pruneVstCache(limitMb * 1024 * 1024).catch(() => {});
+          // The prune limit is the author's Settings value, not a constant.
+          pruneVstCache(vstCacheLimitBytes()).catch(() => {});
         } catch (error) {
           if (job.generation !== generationRef.current) continue;
           console.warn(`VST preview bounce failed for ${track.name}:`, error);
@@ -135,8 +136,10 @@ export function useTrackFx({
         track,
         slot,
       });
-      if (result && onUpdateRef.current) {
-        // One track update for the whole editor session -> one undo step.
+      if (result && result.stateHash !== slot.stateHash && onUpdateRef.current) {
+        // One track update for the whole editor session -> one undo step. An
+        // unchanged hash means nothing was edited, so leave the track (and the
+        // Wet Bounce) alone.
         onUpdateRef.current(track.id, {
           fx: track.fx.map((item) => (item.id === slot.id ? { ...item, ...result } : item)),
         });

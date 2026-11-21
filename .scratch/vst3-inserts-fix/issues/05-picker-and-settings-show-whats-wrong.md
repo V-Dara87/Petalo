@@ -4,10 +4,14 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Instruments appear in a folded section, greyed out, with a warning, and cannot be picked
-- [ ] An unstable Plugin shows "crashed last time" and can still be added
-- [ ] Skipped Plugins and their reasons are visible in Settings
-- [ ] Retry on a Plugin rescans it and clears the unstable mark when it works
-- [ ] The "No effects found" message is shown only when the scan really found none
+- [x] Instruments appear in a folded section, greyed out, with a warning, and cannot be picked
+- [x] An unstable Plugin shows "crashed last time" and can still be added
+- [x] Skipped Plugins and their reasons are visible in Settings
+- [x] Retry on a Plugin rescans it and clears the unstable mark when it works
+- [x] The "No effects found" message is shown only when the scan really found none
+
+## Result
+
+`PluginPicker` lists effects normally, puts every non-effect category into a folded, greyed section with a warning, marks an unstable Plugin with "crashed last time" while keeping it pickable, and only shows "No effects found" after a completed scan found nothing. Settings > Audio > Plugins lists each skipped Plugin with its reason and a Retry button that rescans that one bundle and clears or re-sets its unstable mark. The scan summary separates effects from instruments.

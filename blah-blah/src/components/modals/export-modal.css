@@ -465,3 +465,28 @@
   color: #b8a570;
 }
  
+/* Export pre-flight: tracks whose Insert Chain failed. */
+.export-fx-dry-prompt {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  color: #fcd34d;
+}
+.export-fx-dry-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.export-fx-dry-list {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--unity-text);
+}
+.export-fx-dry-text { margin: 0 0 8px; font-size: 11px; color: var(--unity-text-dim); }
+.export-fx-dry-actions { display: flex; justify-content: flex-end; gap: 8px; }

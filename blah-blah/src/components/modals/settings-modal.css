@@ -1214,3 +1214,50 @@
 .settings-vst-dir button:hover {
   color: #fca5a5;
 }
+
+.settings-vst-skipped {
+  margin-top: 8px;
+  border: 1px solid var(--unity-border);
+  border-radius: 4px;
+  padding: 6px;
+}
+.settings-vst-skipped-head {
+  font-size: 10px;
+  color: #fcd34d;
+  margin-bottom: 4px;
+}
+.settings-vst-skipped-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  border-top: 1px solid var(--unity-border);
+}
+.settings-vst-skipped-row:first-of-type { border-top: none; }
+.settings-vst-skipped-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.settings-vst-skipped-path {
+  font-size: 9px;
+  color: var(--unity-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-vst-skipped-reason { font-size: 9px; color: #fca5a5; }
+.settings-vst-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--unity-text-dim);
+}
+.settings-vst-limit input {
+  width: 62px;
+  padding: 2px 4px;
+  font-size: 10px;
+}

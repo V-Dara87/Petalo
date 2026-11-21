@@ -6,6 +6,7 @@ import {
   normalizeTrackFx,
   serializeFxChain,
   absoluteStateFile,
+  failedInsertTrackNames,
   fxCacheKey,
 } from './fxChain.js';
 
@@ -54,6 +55,19 @@ test('serializeFxChain resolves state files relative to the project folder', () 
   assert.equal(chain[0].classId, CID);
 });
 
+test('failedInsertTrackNames reports every track whose Insert Chain failed', () => {
+  const tracks = [
+    { id: 't1', name: 'Dialogue' },
+    { id: 't2', name: 'Music' },
+    { id: 't3', name: 'Ambience' },
+  ];
+  assert.deepEqual(failedInsertTrackNames(tracks, ['t2']), ['Music']);
+  assert.deepEqual(failedInsertTrackNames(tracks, ['t1', 't2']), ['Dialogue', 'Music']);
+  assert.deepEqual(failedInsertTrackNames(tracks, []), []);
+  // A deleted track id still appears, so a failure is never hidden.
+  assert.deepEqual(failedInsertTrackNames(tracks, ['gone']), ['gone']);
+});
+
 test('fxCacheKey changes with chain and range but not object key order', async () => {
   const base = {
     track: { id: 't1' },
@@ -68,4 +82,37 @@ test('fxCacheKey changes with chain and range but not object key order', async (
   const c = await fxCacheKey({ ...base, duration: 13 });
   assert.equal(a, b);
   assert.notEqual(a, c);
+});
+
+test('fxCacheKey changes when a plugin file size or modified time changes', async () => {
+  const base = {
+    track: { id: 't1' },
+    chain: [{ plugin: 'C:/a.vst3', classId: CID }],
+    startTime: 0,
+    duration: 12,
+    sampleRate: 48000,
+    entities: [],
+    plugins: [{ path: 'C:/a.vst3', size: 1024, mtime: 1000 }],
+  };
+  const original = await fxCacheKey(base);
+  const resized = await fxCacheKey({
+    ...base,
+    plugins: [{ path: 'C:/a.vst3', size: 2048, mtime: 1000 }],
+  });
+  const updated = await fxCacheKey({
+    ...base,
+    plugins: [{ path: 'C:/a.vst3', size: 1024, mtime: 2000 }],
+  });
+  const reordered = await fxCacheKey({
+    ...base,
+    plugins: [
+      { path: 'C:/b.vst3', size: 1, mtime: 1 },
+      { path: 'C:/a.vst3', size: 1024, mtime: 1000 },
+    ],
+  });
+
+  assert.notEqual(original, resized);
+  assert.notEqual(original, updated);
+  // A different Plugin set is a different chain result.
+  assert.notEqual(original, reordered);
 });

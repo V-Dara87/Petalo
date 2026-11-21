@@ -73,6 +73,16 @@ export function createFxSlot(plugin) {
   });
 }
 
+/**
+ * Names of the tracks whose Insert Chain failed, for the export pre-flight.
+ * Unknown ids are kept so a failed track can never disappear from the list.
+ */
+export function failedInsertTrackNames(tracks, failedTrackIds) {
+  return (failedTrackIds || []).map(
+    (id) => (tracks || []).find((track) => track.id === id)?.name || String(id)
+  );
+}
+
 export function isFxChainActive(track) {
   return !!track && !track.fxBypassAll && Array.isArray(track.fx) && track.fx.length > 0;
 }
@@ -154,8 +164,14 @@ export async function hashBytes(bytes) {
   return fnv1a(text);
 }
 
-/** Stable cache key for an exact chain + render range + source layout. */
-export async function fxCacheKey({ track, chain, startTime, duration, sampleRate, entities, stateToken = '' }) {
+/**
+ * Stable cache key for an exact chain + render range + source layout.
+ *
+ * `plugins` carries each Plugin file's size and modified time, so updating a
+ * Plugin on disk invalidates every Wet Bounce that used it even when the saved
+ * state bytes did not change.
+ */
+export async function fxCacheKey({ track, chain, startTime, duration, sampleRate, entities, stateToken = '', plugins = [] }) {
   const sources = (entities || [])
     .map((entity) => ({
       id: entity.id,
@@ -171,10 +187,18 @@ export async function fxCacheKey({ track, chain, startTime, duration, sampleRate
       })),
     }))
     .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const pluginFiles = (plugins || [])
+    .map((plugin) => ({
+      path: String(plugin?.path || ''),
+      size: Number(plugin?.size) || 0,
+      mtime: Number(plugin?.mtime) || 0,
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
   return hashText(stableStringify({
     trackId: track?.id,
     chain,
     stateToken,
+    plugins: pluginFiles,
     startTime: Number(startTime.toFixed(6)),
     duration: Number(duration.toFixed(6)),
     sampleRate,

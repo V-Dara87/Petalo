@@ -186,8 +186,6 @@ dependencies = [
 [[package]]
 name = "truce-rack"
 version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2161eab3e9a6810419d6cac952f32bb2d77a3b51f312c0bb27d5c3b55184c786"
 dependencies = [
  "truce-rack-core",
  "truce-rack-vst3",
@@ -196,8 +194,6 @@ dependencies = [
 [[package]]
 name = "truce-rack-core"
 version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e7619487400d8b49ff563d6594230d7a011f8ecdfb415cd6339f537c8daad77"
 dependencies = [
  "bitflags",
  "crossbeam-queue",
@@ -208,8 +204,6 @@ dependencies = [
 [[package]]
 name = "truce-rack-vst3"
 version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a97688ff4fc56de5b0c652a4b8f8f087cfc3d91e165cc5bf86e65ccce7c55ed"
 dependencies = [
  "core-foundation",
  "core-foundation-sys",

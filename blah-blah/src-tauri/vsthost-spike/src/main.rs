@@ -22,7 +22,9 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use backend::{PluginBackend, ScannedPlugin, TruceRackBackend};
+use backend::{
+    PluginBackend, ProbeClass, ScannedPlugin, TruceRackBackend, DEFAULT_SCAN_TIMEOUT_MS,
+};
 use chain::{load_chain_file, Chain, ChainSpec};
 use log::Log;
 use protocol::{CliError, CliResult, ErrorCode, Progress};
@@ -130,6 +132,7 @@ fn run(invocation: &Invocation, log: &mut Log) -> CliResult<()> {
     match invocation.command.as_str() {
         "info" => cmd_info(&invocation.args),
         "scan" => cmd_scan(&invocation.args, log),
+        "scan-one" => cmd_scan_one(&invocation.args),
         "process" => cmd_process(&invocation.args, log),
         "state" => cmd_state(&invocation.args, log),
         "editor" => cmd_editor(&invocation.args, log),
@@ -149,29 +152,34 @@ fn cmd_info(args: &Args) -> CliResult<()> {
 }
 
 fn cmd_scan(args: &Args, log: &mut Log) -> CliResult<()> {
-    args.ensure_known(&["log-file", "dir", "out", "per-plugin-timeout-ms"])?;
-    if let Some(raw) = args.get("per-plugin-timeout-ms") {
-        let timeout = parse_u32(raw, "per-plugin-timeout-ms")?;
-        if timeout == 0 || timeout > 600_000 {
-            return Err(CliError::bad_args(
-                "per-plugin-timeout-ms must be between 1 and 600000",
-            ));
+    args.ensure_known(&[
+        "log-file",
+        "dir",
+        "bundle",
+        "out",
+        "per-plugin-timeout-ms",
+    ])?;
+    let timeout_ms = match args.get("per-plugin-timeout-ms") {
+        Some(raw) => {
+            let timeout = parse_u32(raw, "per-plugin-timeout-ms")?;
+            if timeout == 0 || timeout > 600_000 {
+                return Err(CliError::bad_args(
+                    "per-plugin-timeout-ms must be between 1 and 600000",
+                ));
+            }
+            u64::from(timeout)
         }
-        // The scan runs in this process so there is no child probe to time out
-        // here. The app enforces this budget by cancelling the whole scan
-        // sidecar when it elapses; accepting the option keeps one CLI contract.
-        log.event(
-            "info",
-            &format!("scan: per-plugin timeout {timeout} ms (host-enforced)"),
-            None,
-            None,
-            None,
-        );
-    }
+        None => DEFAULT_SCAN_TIMEOUT_MS,
+    };
     let dirs = args
         .all("dir")
         .iter()
         .map(|dir| validate_abs_dir(Path::new(dir), "scan folder"))
+        .collect::<CliResult<Vec<_>>>()?;
+    let bundles = args
+        .all("bundle")
+        .iter()
+        .map(|path| backend::validate_plugin_path(Path::new(path)))
         .collect::<CliResult<Vec<_>>>()?;
     let out = args
         .get("out")
@@ -180,7 +188,19 @@ fn cmd_scan(args: &Args, log: &mut Log) -> CliResult<()> {
 
     let started = Instant::now();
     let backend = TruceRackBackend::new();
-    let outcome = backend.scan(&dirs)?;
+    // `--bundle` is the single-plugin retry path; otherwise scan every folder.
+    let outcome = if bundles.is_empty() {
+        backend.scan_with_timeout(&dirs, timeout_ms)?
+    } else {
+        backend.scan_bundles(&bundles, timeout_ms)?
+    };
+    log.event(
+        "info",
+        &format!("scan: per-bundle timeout {timeout_ms} ms, one child process per bundle"),
+        None,
+        None,
+        None,
+    );
     if let Some(path) = &out {
         let text = serde_json::to_string_pretty(&outcome)
             .map_err(|error| CliError::io(format!("encode scan result: {error}")))?;
@@ -201,7 +221,7 @@ fn cmd_scan(args: &Args, log: &mut Log) -> CliResult<()> {
     log.event(
         "info",
         &format!(
-            "scan: {} plugins, {} failed",
+            "scan: {} plugins, {} skipped",
             outcome.plugins.len(),
             outcome.failed.len()
         ),
@@ -210,6 +230,36 @@ fn cmd_scan(args: &Args, log: &mut Log) -> CliResult<()> {
         Some(started.elapsed()),
     );
     protocol::emit_result("scan", value);
+    Ok(())
+}
+
+/// Internal: probe exactly one bundle in a throw-away process. Called by
+/// `scan` through `probe_bundle`, never by the app.
+fn cmd_scan_one(args: &Args) -> CliResult<()> {
+    args.ensure_known(&["log-file", "path", "out"])?;
+    let path = backend::validate_plugin_path(Path::new(args.require("path")?))?;
+    let out = validate_output_path(Path::new(args.require("out")?), "probe output")?;
+    let infos = truce_rack::vst3::scan_bundle(&path).map_err(|error| {
+        CliError::new(
+            ErrorCode::LoadFailed,
+            format!("scan {}: {error}", path.display()),
+        )
+    })?;
+    let classes = infos
+        .into_iter()
+        .map(ProbeClass::from_info)
+        .collect::<Vec<_>>();
+    let text = serde_json::to_string(&classes)
+        .map_err(|error| CliError::io(format!("encode probe result: {error}")))?;
+    std::fs::write(&out, text)
+        .map_err(|error| CliError::io(format!("write probe result {}: {error}", out.display())))?;
+    protocol::emit_result(
+        "scan-one",
+        json!({
+            "path": path.to_string_lossy(),
+            "classes": classes.len(),
+        }),
+    );
     Ok(())
 }
 
@@ -332,23 +382,16 @@ fn cmd_state(args: &Args, log: &mut Log) -> CliResult<()> {
     let backend = TruceRackBackend::new();
     let started = Instant::now();
 
+    // One instance for the whole job. The old re-load for a round-trip check
+    // doubled every state capture (and doubled the crash surface with it).
     let plugin = ManuallyDrop::new(backend.load(&descriptor, state.as_deref(), 48_000.0, 1024)?);
     let saved = backend.get_state(&plugin)?;
     std::fs::write(&state_out, &saved)
         .map_err(|error| CliError::io(format!("write state {}: {error}", state_out.display())))?;
 
-    let mut reloaded = ManuallyDrop::new(backend.load(&descriptor, None, 48_000.0, 1024)?);
-    backend.set_state(&mut reloaded, &saved)?;
-    let compared = backend.get_state(&reloaded)?;
-    let round_trip_equal = compared == saved;
-
     log.event(
         "info",
-        &format!(
-            "state: {} bytes, round-trip {}",
-            saved.len(),
-            if round_trip_equal { "equal" } else { "different" }
-        ),
+        &format!("state: {} bytes", saved.len()),
         Some(&descriptor.class_id),
         None,
         Some(started.elapsed()),
@@ -358,8 +401,11 @@ fn cmd_state(args: &Args, log: &mut Log) -> CliResult<()> {
         json!({
             "stateBytes": saved.len(),
             "stateOut": state_out.to_string_lossy(),
-            "roundTripEqual": round_trip_equal,
             "latencySamples": backend.latency_samples(&plugin),
+            "warnings": backend
+                .latency_warning(&plugin)
+                .map(|warning| vec![warning])
+                .unwrap_or_default(),
         }),
     );
     Ok(())
@@ -404,6 +450,7 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
     let info = backend.open_editor(&mut plugin, backend::EditorParent(window.hwnd()))?;
     log.event("info", "editor: plugin attached", Some(&descriptor.class_id), None, None);
     window.resize(info.width, info.height);
+    let mut plugin_area = window.plugin_area();
     window.focus();
 
     if auto_close_ms > 0 {
@@ -433,6 +480,25 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
     };
     while editor_window::pump_one() {
         backend.editor_idle(&mut plugin);
+
+        // A plugin that asked its frame for a new size wins, and it also
+        // resizes the view itself through `onSize`. Otherwise a size the user
+        // dragged is forwarded to the plugin so its layout follows the window.
+        if let Some((width, height)) = backend.take_editor_resize(&plugin) {
+            window.resize(width, height);
+            plugin_area = window.plugin_area();
+        } else if let Some(area) = window.plugin_area() {
+            if plugin_area != Some(area) {
+                plugin_area = Some(area);
+                if let Some(actual) = backend.resize_editor(&mut plugin, area.0, area.1) {
+                    if actual != area {
+                        window.resize(actual.0, actual.1);
+                        plugin_area = window.plugin_area();
+                    }
+                }
+            }
+        }
+
         if auto_close_deadline.map_or(false, |deadline| Instant::now() >= deadline) {
             log.event(
                 "info",
@@ -838,6 +904,11 @@ mod editor_window {
     const WM_QUIT: u32 = 0x0012;
     const PM_REMOVE: u32 = 0x0001;
     const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
+    /// Height of the footer that tells the author what closing the window does.
+    const NOTE_HEIGHT: u32 = 24;
+    const NOTE_TEXT: &str = "Closing saves these settings and rebuilds the wet bounce.";
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+    const PER_MONITOR_AWARE_V2: isize = -4;
 
     #[repr(C)]
     struct Point {
@@ -917,6 +988,8 @@ mod editor_window {
         fn RegisterClassExW(class: *const WndClassExW) -> u16;
         fn DefWindowProcW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize;
         fn PostQuitMessage(exit_code: i32);
+        fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+        fn SetProcessDpiAwarenessContext(value: isize) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -956,10 +1029,16 @@ mod editor_window {
         // parent cannot swallow the close message sent to `outer`.
         outer: Hwnd,
         inner: Hwnd,
+        note: Hwnd,
     }
 
     impl Window {
         pub fn create(title: &str, width: u32, height: u32) -> Result<Self, String> {
+            // Per-monitor v2 awareness: without it Windows bitmap-stretches the
+            // whole window at 125%/150% scaling and plugin UIs come out blurry.
+            unsafe {
+                SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+            }
             let class = wide("BlahBlahVstHostSpike");
             let title = wide(title);
             let instance = unsafe { GetModuleHandleW(ptr::null()) };
@@ -986,11 +1065,13 @@ mod editor_window {
                     ));
                 }
             }
+            let width = width.max(320);
+            let height = height.max(200);
             let mut rect = Rect {
                 left: 0,
                 top: 0,
-                right: width.max(320) as i32,
-                bottom: height.max(200) as i32,
+                right: width as i32,
+                bottom: (height + NOTE_HEIGHT) as i32,
             };
             unsafe {
                 AdjustWindowRectEx(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0);
@@ -1026,8 +1107,8 @@ mod editor_window {
                     WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                     0,
                     0,
-                    width.max(320) as i32,
-                    height.max(200) as i32,
+                    width as i32,
+                    height as i32,
                     hwnd,
                     ptr::null_mut(),
                     instance,
@@ -1043,14 +1124,61 @@ mod editor_window {
                     unsafe { GetLastError() }
                 ));
             }
+            let note_text = wide(NOTE_TEXT);
+            let note = unsafe {
+                CreateWindowExW(
+                    0,
+                    static_class.as_ptr(),
+                    note_text.as_ptr(),
+                    WS_CHILD | WS_VISIBLE,
+                    0,
+                    height as i32,
+                    width as i32,
+                    NOTE_HEIGHT as i32,
+                    hwnd,
+                    ptr::null_mut(),
+                    instance,
+                    ptr::null_mut(),
+                )
+            };
+            if note.is_null() {
+                unsafe {
+                    DestroyWindow(hwnd);
+                }
+                return Err(format!(
+                    "CreateWindowExW footer failed (Windows error {})",
+                    unsafe { GetLastError() }
+                ));
+            }
             unsafe {
                 ShowWindow(hwnd, SW_SHOW);
                 ShowWindow(inner, SW_SHOW);
+                ShowWindow(note, SW_SHOW);
             }
             Ok(Self {
                 outer: hwnd,
                 inner,
+                note,
             })
+        }
+
+        /// Size of the area the plugin can use: the outer window's client area
+        /// minus the footer. The main loop forwards changes to the plugin so a
+        /// manual resize actually resizes the plugin UI.
+        pub fn plugin_area(&self) -> Option<(u32, u32)> {
+            let mut rect = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let ok = unsafe { GetClientRect(self.outer, &raw mut rect) };
+            if ok == 0 {
+                return None;
+            }
+            let height = (rect.bottom - rect.top - NOTE_HEIGHT as i32).max(1);
+            let width = (rect.right - rect.left).max(1);
+            Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
         }
 
         pub fn hwnd(&self) -> isize {
@@ -1068,7 +1196,7 @@ mod editor_window {
                 left: 0,
                 top: 0,
                 right: width as i32,
-                bottom: height as i32,
+                bottom: (height + NOTE_HEIGHT) as i32,
             };
             unsafe {
                 AdjustWindowRectEx(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0);
@@ -1090,6 +1218,15 @@ mod editor_window {
                     height as i32,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                SetWindowPos(
+                    self.note,
+                    ptr::null_mut(),
+                    0,
+                    height as i32,
+                    width as i32,
+                    NOTE_HEIGHT as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
         }
 
@@ -1109,6 +1246,7 @@ mod editor_window {
                 }
                 self.outer = ptr::null_mut();
                 self.inner = ptr::null_mut();
+                self.note = ptr::null_mut();
             }
         }
     }
@@ -1163,6 +1301,10 @@ mod editor_window {
         }
 
         pub fn resize(&self, _width: u32, _height: u32) {}
+
+        pub fn plugin_area(&self) -> Option<(u32, u32)> {
+            None
+        }
 
         pub fn focus(&self) {}
     }

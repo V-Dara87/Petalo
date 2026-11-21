@@ -122,16 +122,15 @@ export async function getVstHostInfo() {
   return parsed.result;
 }
 
-export async function scanVstPlugins({ dirs = [], perPluginTimeoutMs = 30000, onProgress } = {}) {
+export async function scanVstPlugins({ dirs = [], bundles = [], perPluginTimeoutMs = 30000, onProgress } = {}) {
   const args = ['scan', '--per-plugin-timeout-ms', String(perPluginTimeoutMs)];
+  // The host always adds the standard VST3 folders to these custom ones.
   for (const dir of dirs) args.push('--dir', dir);
-  // A scan is one in-process pass. The app-side watchdog is deliberately
-  // generous for default folders; a single malicious plugin cannot hang the
-  // app because the child is cancelled and killed.
-  const { result } = await runVstHost(args, {
-    timeoutMs: Math.max(90000, perPluginTimeoutMs * Math.max(1, dirs.length)),
-    onProgress,
-  });
+  // `bundles` is the single-plugin retry path: probe these instead of folders.
+  for (const bundle of bundles) args.push('--bundle', bundle);
+  // Every bundle gets its own child process and its own timeout, so there is
+  // deliberately no global deadline: a big library must not be cut short.
+  const { result } = await runVstHost(args, { timeoutMs: 0, onProgress });
   if (!result) throw new VstHostError('VST scan returned no result.', 'VSTHOST_BAD_OUTPUT');
   return {
     dirs: Array.isArray(result.dirs) ? result.dirs : dirs,

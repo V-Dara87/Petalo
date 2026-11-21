@@ -1,19 +1,23 @@
-# vsthost-spike — Phase 0
+# vsthost-spike — the VST Host
 
-A standalone Windows spike that proves BlahBlah can host **VST3 effects** out of
-process. It is intentionally **not** wired into the Tauri app and makes no app
-changes. If this spike works with real plugins, Phase 1 can build the full
-`vsthost` sidecar on the same protocol and backend boundary.
+The Windows **VST Host** sidecar BlahBlah ships. `scripts/download-sidecars.mjs`
+builds this crate into `src-tauri/binaries/vsthost-x86_64-pc-windows-msvc.exe`;
+the app never loads plugin binaries in the webview.
 
-Phase 0 proves:
+It hosts **VST3 effects**:
 
-- **(a)** scanning VST3 folders for effect classes;
-- **(b)** loading one plugin and processing a WAV offline with latency
-  compensation and a rendered tail;
-- **(c)** `get_state` / `set_state` round-tripping through a file;
-- **(d)** opening a plugin editor inside a native window and writing state when
-  the window closes;
+- **(a)** scanning the standard VST3 folders plus the author's folders, with
+  vendor/category metadata and one child process per bundle;
+- **(b)** loading one plugin and processing a WAV offline with the plugin's own
+  reported latency and a rendered tail;
+- **(c)** saving and restoring plugin state (including split controllers)
+  through a file;
+- **(d)** opening a plugin editor inside a native window, following resize
+  requests both ways, and writing state when the window closes;
 - built-in **IMPULSE** and **TAIL** self-tests.
+
+The plugin backend lives behind `PluginBackend` and is built on the vendored
+`truce-rack` crates under `src-tauri/vendor` (ADR 0004).
 
 ## Requirements
 
@@ -50,10 +54,10 @@ cargo test
 
 ## Output contract
 
-`stdout` is **JSON lines only**. At startup the spike duplicates the original
+`stdout` is **JSON lines only**. At startup the host duplicates the original
 stdout for protocol events and points CRT stdout (fd 1) at stderr. A plugin's
 own `printf`/`std::cout` therefore lands in the log stream instead of
-corrupting the JSON. This is the same rule the Phase 1 sidecar needs:
+corrupting the JSON:
 
 ```json
 {"event":"progress","pct":42}
@@ -66,9 +70,9 @@ Error codes: `PLUGIN_CRASH`, `PLUGIN_MISSING`, `LOAD_FAILED`, `TIMEOUT`,
 help go to `stderr`. Plugin instances are intentionally **not unloaded** after
 a job: some real plugins crash in `terminate()`/`DllMain` even when their audio
 result was correct. The process flushes its result and exits, which is the same
-lifetime model the out-of-process sidecar uses. A crash *during load or
-processing* is still a real crash; the spike does not pretend to contain it
-in-process (see limitations).
+lifetime model the app uses. A crash *during load or processing* is still a real
+crash and is reported as `PLUGIN_CRASH`; only scanning contains crashes, by
+probing each bundle in a child process.
 
 Every command accepts `--log-file <absolute path>`. The logger keeps
 `vsthost.log` plus one rotated `vsthost.log.1`, each capped at 5 MB, and never
@@ -104,20 +108,30 @@ target\release\vsthost-spike.exe scan ^
   --out "C:\temp\vst-scan.json"
 ```
 
-This Phase 0 scanner accepts `--dir` and `--out`. The Phase 1 contract's
-`--per-plugin-timeout-ms` and child-process probing are deliberately not
-implemented yet (see limitation 8).
+Scanning always includes the standard folders (`%CommonProgramFiles%\VST3` and
+`%LOCALAPPDATA%\Programs\Common\VST3`) and adds every `--dir` to them; adding a
+folder never replaces the standard locations. Each folder is searched 4 levels
+deep and `.vst3` / `.VST3` are both matched.
 
-The scan result (and the `--out` file) contains every returned effect class with
-`name`, `vendor`, `version`, `category`, `path`, `classId`, `format`,
-`hasEditor`, and `acceptsMidi`. Use `classId` with the other commands. The
-`vendor`, `version`, and `hasEditor` fields come from `truce-rack`'s scanner and
-can be placeholders in this spike; see limitation 9.
+Every bundle is probed in its own child process with a 30 second limit
+(`--per-plugin-timeout-ms`), so one Plugin that crashes or hangs cannot break
+the scan. There is deliberately no limit on the whole scan.
 
-> The current `truce-rack` scanner reports classes it can load as effects.
-> Bundles that produce no effect class are listed in `failed`; that includes
-> instruments and bundles that failed to load. Distinguishing instruments is a
-> Phase 1 requirement.
+The scan result (and the `--out` file) contains every class with `name`,
+`vendor`, `version`, `category`, `path`, `classId`, `format`, `hasEditor`, and
+`acceptsMidi`. `category` is `effect`, `instrument`, `note-effect`, `analyzer`,
+or `tool`, read from the bundle's `IPluginFactory2` sub-categories; `vendor` and
+`version` come from the same call. Use `classId` with the other commands.
+
+Bundles that cannot be probed are returned in `failed` with a `path` and a
+`reason` (for example `timed out after 30000 ms` or
+`crashed or failed while scanning (exit code 3221225477)`). The app turns a
+crash or timeout into an unstable warning that survives restarts until the
+author retries that Plugin. `--bundle <path> --bundle <path>` probes only those
+bundles, which is what that retry uses.
+
+`hasEditor` is **not** probed: creating an editor view while loading crashes
+some plugins. The editor is created on first open instead.
 
 ## 2. Process a WAV
 
@@ -143,11 +157,17 @@ Optional pre-roll discard, matching the future `--discard-head-ms` contract:
   --discard-head-ms 0
 ```
 
-The output WAV is the input **with the chain's summed latency removed**. After
-the input ends, the renderer keeps feeding silence until the output has stayed
-below -80 dBFS for 250 ms or `--tail-max-ms` is reached. The result reports
-`latencySamples`, `tailSamples`, `tailMs`, `tailLimitReached`, `elapsedMs`, and
-`realTimeFactor` (processing time divided by output audio duration).
+The output WAV is the input **with the chain's summed latency removed**. Latency
+is the value each Plugin reports through
+`IAudioProcessor::getLatencySamples`; a Plugin that reports nothing contributes
+0 and adds a warning to the result. The chain is loaded once per job — there is
+no throw-away instance and no impulse probe.
+
+After the input ends, the renderer keeps feeding silence until the output has
+stayed below -80 dBFS for 250 ms or `--tail-max-ms` is reached. The result
+reports `latencySamples`, `tailSamples`, `tailMs`, `tailLimitReached`,
+`elapsedMs`, and `realTimeFactor` (processing time divided by output audio
+duration).
 
 Multiple slots use the same `chain.json` shape the app will send. `stateFile`
 is an absolute path or `null`:
@@ -193,9 +213,11 @@ target\release\vsthost-spike.exe state ^
   --state-out "C:\temp\ott-state-2.bin"
 ```
 
-`roundTripEqual` compares the bytes saved by the first instance with the bytes
-read back from a freshly loaded instance. A few plugins intentionally produce
-non-deterministic state; record that instead of treating it as a host failure.
+The state is read from the component and, when the plugin uses a separate
+controller, from the controller too — one stream, component section first. The
+job loads one instance; there is no re-load for a round-trip comparison. A few
+plugins intentionally produce non-deterministic state; compare saved files
+across runs if you need to know.
 
 ## 4. Editor
 
@@ -211,11 +233,14 @@ target\release\vsthost-spike.exe editor ^
 The native frame opens, the plugin's editor is attached to a child window, and
 the message loop runs until you close the frame. Keeping the plugin on a child
 window means a plugin that subclasses its parent cannot swallow the frame's
-close message. On close the host calls the plugin's editor `close()`, then
-writes `get_state` to `--state-out`. The editor command is Windows-only in this
-spike.
+close message. The process is per-monitor DPI aware, so the UI is sharp at
+125%/150% scaling. A resize the plugin asks for resizes the window (through
+`IPlugFrame`), and dragging the window forwards the new size to the plugin's
+view. A footer in the window states that closing saves the settings and
+rebuilds the Wet Bounce. On close the host calls the plugin's editor `close()`,
+then writes the state to `--state-out`. The editor command is Windows-only.
 
-For automated smoke tests, add `--auto-close-ms 5000` to make the spike post a
+For automated smoke tests, add `--auto-close-ms 5000` to make the host post a
 `WM_CLOSE` to the outer frame after five seconds. Leaving it at `0` (the
 default) waits for a person to close the window. A watchdog ends the loop 1.5 s
 after the requested close time if a plugin editor traps the message; the normal
@@ -283,68 +308,69 @@ hand.
 ## Observed smoke test
 
 Recorded on one Windows 11 x64 machine with OTT (VST3) in
-`C:\temp\vst-spike-test\OTT.vst3`. These numbers are evidence that the Phase 0
-path works end to end, not a substitute for the six-plugin checklist above.
+`C:\temp\vst-spike-test\OTT.vst3`, on the build **before** the vendored host
+patches. It is evidence that the offline path worked end to end at all, not a
+number this build reproduces exactly (latency is now reported by the plugin
+rather than probed).
 
-- **Scan:** exit 0, one effect found, `elapsedMs: 5`; `failed: []`. The scanner
-  reported `hasEditor: false` for OTT even though its editor opens (limitation 9).
+- **Scan:** exit 0, one effect found, `elapsedMs: 5`; `failed: []`. `hasEditor`
+  was reported as false even though the editor opens.
 - **Process:** a chain with one active OTT and one bypassed OTT, 144,000 input
   frames at 48 kHz, 1024-frame blocks, `--discard-head-ms 10`: 156,563 output
   frames, 480 discarded head samples, 269 samples of latency, 907-sample
   (18.90 ms) tail, no tail-limit hit, `realTimeFactor: 0.0223`.
 - **IMPULSE:** `peakIndex: 269`, `alignedIndex: 0`, `passed: true`.
 - **TAIL:** 965 samples / 20.10 ms until -80 dBFS held for 250 ms.
-- **State:** 80-byte state, `roundTripEqual: true` after reloading it into a
-  fresh instance.
+- **State:** 80-byte state written by one instance (the round-trip re-load was
+  removed in the current build).
 - **Editor:** 900x650 native window, plugin attached, closed by the
   `--auto-close-ms 2500` `WM_CLOSE` path in 2.9 s, and wrote 80 state bytes.
-- **Build/tests:** `cargo build --release` and `cargo test` pass (1 test).
+- **Build/tests:** `cargo build --release` and `cargo test` passed (1 test at
+  the time; the crate now also tests folder discovery and scan-dir merging).
 
 A separate iZotope **VEA** scan succeeded, but state/process/impulse/tail
 segfaulted during load with exit 139. That is recorded here as crash behavior;
-containing it is Phase 1 work (limitation 2).
+in the current build such a bundle is skipped by the scan probe with its exit
+code instead of taking the scan down.
 
-## Honest limitations of this spike
+## Known limitations
 
-These are deliberate Phase 0 boundaries, not hidden production behavior:
+These are real boundaries of the current host, not hidden production behavior:
 
-1. **Latency is estimated, not reported.** `truce-rack` 1.1.5 exposes no
-   `IAudioProcessor::getLatencySamples` method. `backend.rs` therefore measures
-   latency with a throw-away impulse probe. That is marked `// VERIFY:` in
-   `backend.rs` and is the single biggest thing Phase 1 must replace. A
-   linear-phase EQ, a wet-only reverb, or a plugin with internal pre-delay can
-   make the probe disagree with the plugin's own reported latency.
-2. **Scanning is in-process.** A plugin that crashes or hangs while its module
-   is loaded can take the spike down. The Phase 1 sidecar must probe each
-   plugin in a child process with a timeout, as the fixed protocol requires.
-3. **The scanner cannot distinguish instruments yet.** `truce-rack`'s VST3
-   scanner returns a single "Audio Module Class" effect category. The
-   `failed` list is inferred from `.vst3` bundles that produced no effect
-   class. The Phase 1 picker must show instruments disabled, not failed.
-4. **Editor state uses `IComponent::getState`.** Controller-only parameters may
-   not round-trip for every plugin. Record what the editor writes; this is why
-   Phase 0 tests a plugin with a license window and a plugin with large state.
-5. **No missing-plugin pass-through yet.** A missing chain plugin is a hard
-   error in this spike. The production sidecar's rule (keep the slot, warn, and
-   pass audio through) belongs to Phase 2 when `track.fx` is persistent.
-6. **No app integration.** No mixer UI, no Tauri commands, no `externalBin`
-   entry, no JS, no change to the project format. Those are later phases.
-7. **Plugins are not unloaded after a successful job.** This is deliberate for
-   the spike and the sidecar process model, but it means `editor` state is
-   saved before the process exits rather than after a clean plugin shutdown.
-8. **Scan has no per-plugin timeout yet.** The Phase 1 protocol's
-   `--per-plugin-timeout-ms` is not accepted by this spike, and each bundle is
-   scanned in-process. A plugin that hangs or crashes while its module is
-   loaded can take the whole scan down. Child-process probing is required
-   before this becomes the production sidecar.
-9. **Scan metadata is incomplete.** `truce-rack` 1.1.5 did not return OTT's
-   vendor or version, and reported `hasEditor: false` even though the editor
-   opens. Do not use `hasEditor` to decide whether an editor exists until
-   Phase 1 resolves it by a safe, bounded probe.
+1. **Scan metadata depends on the bundle.** `vendor`, `version`, `category`
+   and `acceptsMidi` come from `IPluginFactory2::getClassInfo2`. A very old
+   bundle without that interface falls back to `getClassInfo` and is reported as
+   an effect with no vendor. `hasEditor` is always false because creating an
+   editor view at scan or load time crashes some plugins.
+2. **A probe crash is only reported, not diagnosed.** The parent sees an exit
+   code or a timeout and nothing else; the child's log is discarded. Retry from
+   Settings > Audio > Plugins is the way to find out whether a Plugin is now
+   usable.
+3. **Instruments are scanned but not hosted.** They appear in the picker in a
+   folded, greyed section and cannot become Inserts. MIDI, `IMidiMapping` and
+   instrument buses are not wired.
+4. **State is one stream.** The component writes first and a split controller
+   appends; a Plugin that expects separate host-managed streams may not
+   round-trip every controller-only parameter. Record what the editor writes.
+5. **A missing Plugin is bypassed, not processed.** The chain keeps the slot,
+   passes audio through it and reports a warning; a missing file never stops a
+   bounce.
+6. **No live hosting.** Processing is offline and block-based, matching ADR 0003
+   (cached Wet Bounce); there is no real-time audio thread.
+7. **Plugins are not unloaded after a successful job.** Several real plugins
+   crash inside `terminate()`/`DllMain` even when their audio result was
+   correct. The process delivers its result and exits, which is the same
+   lifetime model the app uses.
+8. **A crashed Plugin stays marked unstable.** The app keeps that mark across
+   restarts until the author retries it, so a warning is not silently cleared by
+   a later scan of a folder that does not contain the bundle.
+9. **Windows only.** macOS and Linux builds compile the same code paths but the
+   sidecar is only produced on Windows.
 
 ## Why the crate is standalone
 
 `src-tauri/vsthost-spike/Cargo.toml` has an empty `[workspace]` table so Cargo
-does not treat the spike as part of the Tauri app's package. It is not a
-dependency of `src-tauri/Cargo.toml`, and nothing under `src/` or the app crate
-references it.
+does not treat the host as part of the Tauri app's package. It is not a
+dependency of `src-tauri/Cargo.toml`; the app only sees the built binary. Its
+host crates are patched to `src-tauri/vendor` with `[patch.crates-io]`, so an
+upstream update is a deliberate edit in two places (ADR 0004).

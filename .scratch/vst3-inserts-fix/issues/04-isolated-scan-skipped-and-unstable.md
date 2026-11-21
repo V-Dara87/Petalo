@@ -4,10 +4,14 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A Plugin that crashes while scanning does not stop the scan; the others are listed
-- [ ] A Plugin that takes longer than 30 seconds is skipped with a timeout reason
-- [ ] Skipped Plugins are returned with their path and reason
-- [ ] A crashed Plugin is stored as unstable and stays marked across restarts until retried
-- [ ] The total scan time with many Plugins does not hit a single global limit
+- [x] A Plugin that crashes while scanning does not stop the scan; the others are listed
+- [x] A Plugin that takes longer than 30 seconds is skipped with a timeout reason
+- [x] Skipped Plugins are returned with their path and reason
+- [x] A crashed Plugin is stored as unstable and stays marked across restarts until retried
+- [x] The total scan time with many Plugins does not hit a single global limit
+
+## Result
+
+Each bundle is probed by the same executable running the internal `scan-one` command, with a per-bundle timeout (default 30 s, `--per-plugin-timeout-ms`) and no global scan deadline. A probe that exits non-zero, times out or reports no usable class becomes a `failed` entry with a reason instead of affecting the other bundles. `vstScanCache` keeps those paths in `unstable` across restarts (keyed by path) and clears a mark only when `retryVstPlugin` probes that bundle successfully. On this machine `SideKick2 (64).vst3` is reported as skipped with a reason while the other 11 classes are returned.

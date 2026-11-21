@@ -38,6 +38,19 @@ export function saveAudioSettings(settings) {
 export function updateAudioSettings(patch) {
   return saveAudioSettings({ ...loadAudioSettings(), ...patch });
 }
+
+/**
+ * The Wet Bounce cache limit in bytes, from the saved setting. This is the
+ * only place the limit is read, so changing the setting changes pruning on the
+ * next bounce without a restart.
+ */
+export function vstCacheLimitBytes(settings = loadAudioSettings()) {
+  const mb = Number(settings?.vstCacheLimitMb);
+  const clamped = Number.isFinite(mb)
+    ? Math.min(8192, Math.max(128, Math.round(mb)))
+    : 2048;
+  return clamped * 1024 * 1024;
+}
  
 /**
  * List available audio input devices. Requires a prior getUserMedia

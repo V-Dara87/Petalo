@@ -4,10 +4,14 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] One failing Insert makes the whole track play dry in preview, with a red dot and the message
-- [ ] Export with failed chains shows the track names and two choices
-- [ ] Choosing cancel exports nothing; choosing export anyway uses dry audio for those tracks only
-- [ ] Tracks with working chains are unaffected
-- [ ] The failed-track report is tested
+- [x] One failing Insert makes the whole track play dry in preview, with a red dot and the message
+- [x] Export with failed chains shows the track names and two choices
+- [x] Choosing cancel exports nothing; choosing export anyway uses dry audio for those tracks only
+- [x] Tracks with working chains are unaffected
+- [x] The failed-track report is tested
+
+## Result
+
+A failing Insert fails the whole chain: the host exits with an error, the app deletes the partial wet file so it can never become a cache hit, and the track falls back to dry audio with a red status dot and "Insert chain failed - this track plays dry." in the mixer strip. Export collects `failedTrackIds`, shows a pre-flight listing those track names plus "Cancel export" / "Export anyway with dry audio", and only the chosen path continues; tracks with working chains are unaffected. `failedInsertTrackNames` is unit-tested.

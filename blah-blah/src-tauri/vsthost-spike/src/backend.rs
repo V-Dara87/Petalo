@@ -11,18 +11,27 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Component, Path, PathBuf};
-use std::time::Instant;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use truce_rack::core::buffer::{AudioBuffer, BusRange};
 use truce_rack::core::bus::BusLayout;
-use truce_rack::core::editor::WindowHandle;
+use truce_rack::core::editor::{PluginEditor, WindowHandle};
 use truce_rack::core::events::EventList;
 use truce_rack::core::info::{PluginCategory, PluginInfo};
 use truce_rack::core::plugin::{Plugin, PluginCore, ProcessContext, ProcessStatus};
 use truce_rack::core::scanner::PluginScanner;
 use truce_rack::core::Error as RackError;
 use truce_rack::vst3::{default_vst3_paths, Vst3Plugin, Vst3Scanner};
+
+/// Default per-bundle probe budget. One plugin gets one child process and this
+/// long to answer; there is deliberately no limit on the whole scan.
+pub const DEFAULT_SCAN_TIMEOUT_MS: u64 = 30_000;
+
+/// How many directory levels below a scan root a `.vst3` bundle is found.
+pub const MAX_SCAN_DEPTH: usize = 4;
 
 use crate::protocol::{CliError, CliResult, ErrorCode};
 
@@ -90,6 +99,53 @@ impl ScannedPlugin {
             accepts_midi: false,
         }))
     }
+
+    /// Build a scan entry from a child probe's metadata.
+    fn from_probe(probe: ProbeClass) -> Self {
+        let category = match probe.category.as_str() {
+            "instrument" => PluginCategory::Instrument,
+            "note-effect" => PluginCategory::NoteEffect,
+            "analyzer" => PluginCategory::Analyzer,
+            "tool" => PluginCategory::Tool,
+            _ => PluginCategory::Effect,
+        };
+        Self::from_info(PluginInfo {
+            name: probe.name,
+            vendor: probe.vendor,
+            version: probe.version,
+            category,
+            path: probe.path,
+            unique_id: probe.class_id,
+            format: "vst3",
+            has_editor: probe.has_editor,
+            accepts_midi: probe.accepts_midi,
+        })
+    }
+}
+
+impl ProbeClass {
+    /// Convert loaded metadata into the JSON the child process writes.
+    #[must_use]
+    pub fn from_info(info: PluginInfo) -> Self {
+        let category = match info.category {
+            PluginCategory::Effect => "effect",
+            PluginCategory::Instrument => "instrument",
+            PluginCategory::NoteEffect => "note-effect",
+            PluginCategory::Analyzer => "analyzer",
+            PluginCategory::Tool => "tool",
+        };
+        Self {
+            name: info.name,
+            vendor: info.vendor,
+            version: info.version,
+            category: category.to_string(),
+            path: info.path,
+            class_id: info.unique_id,
+            format: info.format.to_string(),
+            has_editor: info.has_editor,
+            accepts_midi: info.accepts_midi,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +153,22 @@ impl ScannedPlugin {
 pub struct ScanFailure {
     pub path: PathBuf,
     pub reason: String,
+}
+
+/// The JSON a per-bundle child probe writes. It carries only display and
+/// routing metadata; loading a plugin builds its own minimal descriptor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeClass {
+    pub name: String,
+    pub vendor: String,
+    pub version: u32,
+    pub category: String,
+    pub path: PathBuf,
+    pub class_id: String,
+    pub format: String,
+    pub has_editor: bool,
+    pub accepts_midi: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -124,7 +196,6 @@ pub struct EditorInfo {
 pub trait PluginBackend {
     type Plugin;
 
-    fn scan(&self, dirs: &[PathBuf]) -> CliResult<ScanOutcome>;
     fn load(
         &self,
         plugin: &ScannedPlugin,
@@ -133,7 +204,6 @@ pub trait PluginBackend {
         block_size: usize,
     ) -> CliResult<Self::Plugin>;
     fn get_state(&self, plugin: &Self::Plugin) -> CliResult<Vec<u8>>;
-    fn set_state(&self, plugin: &mut Self::Plugin, state: &[u8]) -> CliResult<()>;
     fn process_block(
         &self,
         plugin: &mut Self::Plugin,
@@ -145,6 +215,10 @@ pub trait PluginBackend {
         max_block_size: usize,
     ) -> CliResult<()>;
     fn latency_samples(&self, plugin: &Self::Plugin) -> usize;
+    /// Optional warning about the latency the plugin reported.
+    fn latency_warning(&self, _plugin: &Self::Plugin) -> Option<String> {
+        None
+    }
     fn open_editor(
         &self,
         plugin: &mut Self::Plugin,
@@ -157,6 +231,7 @@ pub trait PluginBackend {
 pub struct HostedPlugin {
     plugin: Vst3Plugin,
     latency_samples: usize,
+    latency_reported: bool,
 }
 
 pub struct TruceRackBackend {
@@ -168,6 +243,105 @@ impl TruceRackBackend {
         Self {
             scanner: Vst3Scanner::new(),
         }
+    }
+
+    /// Scan the standard VST3 folders plus `custom_dirs`, probing every bundle
+    /// in its own child process with a per-bundle timeout.
+    ///
+    /// The standard folders are always included: adding a folder must add to
+    /// the scan, never replace it.
+    pub fn scan_with_timeout(
+        &self,
+        custom_dirs: &[PathBuf],
+        timeout_ms: u64,
+    ) -> CliResult<ScanOutcome> {
+        let started = Instant::now();
+        let custom = custom_dirs
+            .iter()
+            .map(|dir| validate_scan_dir(dir))
+            .collect::<CliResult<Vec<_>>>()?;
+        let scan_dirs = merge_scan_dirs(default_vst3_paths(), &custom);
+        let custom_keys: HashSet<String> = custom.iter().map(|dir| path_key(dir)).collect();
+
+        let mut plugins = Vec::new();
+        let mut failed = Vec::new();
+        let mut seen_bundles = HashSet::new();
+        let mut seen_classes = HashSet::new();
+
+        for dir in &scan_dirs {
+            if !dir.is_dir() {
+                if custom_keys.contains(&path_key(dir)) {
+                    failed.push(ScanFailure {
+                        path: dir.clone(),
+                        reason: "scan folder does not exist".to_string(),
+                    });
+                }
+                continue;
+            }
+
+            for bundle in discover_bundles(dir, MAX_SCAN_DEPTH) {
+                if !seen_bundles.insert(path_key(&bundle)) {
+                    continue;
+                }
+                probe_into(
+                    &bundle,
+                    timeout_ms,
+                    &mut plugins,
+                    &mut failed,
+                    &mut seen_classes,
+                );
+            }
+        }
+
+        sort_plugins(&mut plugins);
+
+        Ok(ScanOutcome {
+            dirs: scan_dirs,
+            plugins,
+            failed,
+            elapsed_ms: started.elapsed().as_millis(),
+        })
+    }
+
+    /// Probe a specific list of bundles, used by Settings > Retry so retrying
+    /// one Plugin does not rescan every folder.
+    pub fn scan_bundles(&self, bundles: &[PathBuf], timeout_ms: u64) -> CliResult<ScanOutcome> {
+        let started = Instant::now();
+        let mut plugins = Vec::new();
+        let mut failed = Vec::new();
+        let mut seen_classes = HashSet::new();
+        for bundle in bundles {
+            let bundle = validate_plugin_path(bundle)?;
+            probe_into(
+                &bundle,
+                timeout_ms,
+                &mut plugins,
+                &mut failed,
+                &mut seen_classes,
+            );
+        }
+        sort_plugins(&mut plugins);
+        Ok(ScanOutcome {
+            dirs: Vec::new(),
+            plugins,
+            failed,
+            elapsed_ms: started.elapsed().as_millis(),
+        })
+    }
+
+    /// Ask the plugin for the editor size a resize request asked for.
+    pub fn take_editor_resize(&self, plugin: &HostedPlugin) -> Option<(u32, u32)> {
+        plugin.plugin.take_editor_resize()
+    }
+
+    /// Forward a manual window resize to the plugin's editor view.
+    pub fn resize_editor(
+        &self,
+        plugin: &mut HostedPlugin,
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32)> {
+        plugin.plugin.set_size(width, height)
     }
 
     fn load_raw(
@@ -196,68 +370,6 @@ impl TruceRackBackend {
             .activate(BusLayout::stereo(), sample_rate, block_size)
             .map_err(|error| load_error("activate", descriptor, error))?;
         Ok(plugin)
-    }
-
-    /// The spec needs the chain's total latency so the renderer can drop that
-    /// many samples. truce-rack 1.1.5 has no latency getter, so this spike
-    /// derives it from the impulse response of a throw-away instance.
-    ///
-    // VERIFY: replace this with the plugin-reported
-    // IAudioProcessor::getLatencySamples value. truce-rack 1.1.5's public
-    // PluginCore/Plugin traits expose no latency method, so an impulse probe is
-    // the only option here. A linear-phase EQ or a wet-only reverb can make
-    // this estimate differ from the plugin's own latency; Phase 1 must not
-    // ship this as the production latency source.
-    fn probe_latency(
-        &self,
-        descriptor: &ScannedPlugin,
-        state: Option<&[u8]>,
-        sample_rate: f64,
-        block_size: usize,
-    ) -> CliResult<usize> {
-        let mut probe = self.load_raw(descriptor, state, sample_rate, block_size)?;
-        let search_frames = ((sample_rate * 2.0).ceil() as usize).max(block_size);
-        let mut input_l = vec![0.0f32; block_size];
-        let mut input_r = vec![0.0f32; block_size];
-        let mut output_l = vec![0.0f32; block_size];
-        let mut output_r = vec![0.0f32; block_size];
-        let mut peak = 0.0f32;
-        let mut peak_index = 0usize;
-        let mut fed = 0usize;
-
-        while fed < search_frames {
-            let frames = block_size.min(search_frames - fed);
-            input_l[..frames].fill(0.0);
-            input_r[..frames].fill(0.0);
-            if fed == 0 {
-                input_l[0] = 1.0;
-                input_r[0] = 1.0;
-            }
-            self.process_raw(
-                &mut probe,
-                &input_l[..frames],
-                &input_r[..frames],
-                &mut output_l[..frames],
-                &mut output_r[..frames],
-                frames,
-                sample_rate,
-                block_size,
-            )?;
-            for index in 0..frames {
-                let amplitude = output_l[index].abs().max(output_r[index].abs());
-                if amplitude > peak {
-                    peak = amplitude;
-                    peak_index = fed + index;
-                }
-            }
-            fed += frames;
-        }
-
-        if peak < 1e-7 {
-            Ok(0)
-        } else {
-            Ok(peak_index)
-        }
     }
 
     fn process_raw(
@@ -307,83 +419,6 @@ impl Default for TruceRackBackend {
 impl PluginBackend for TruceRackBackend {
     type Plugin = HostedPlugin;
 
-    fn scan(&self, dirs: &[PathBuf]) -> CliResult<ScanOutcome> {
-        let started = Instant::now();
-        let explicit_dirs = !dirs.is_empty();
-        let scan_dirs = if explicit_dirs {
-            dirs.iter()
-                .map(|dir| validate_scan_dir(dir))
-                .collect::<CliResult<Vec<_>>>()?
-        } else {
-            default_vst3_paths()
-        };
-
-        let mut plugins = Vec::new();
-        let mut failed = Vec::new();
-        let mut seen = HashSet::<(String, String)>::new();
-
-        for dir in &scan_dirs {
-            if !dir.is_dir() {
-                if explicit_dirs {
-                    failed.push(ScanFailure {
-                        path: dir.clone(),
-                        reason: "scan folder does not exist".to_string(),
-                    });
-                }
-                continue;
-            }
-
-            let expected = vst3_bundles(dir);
-            let infos = match self.scanner.scan_path(dir) {
-                Ok(infos) => infos,
-                Err(error) => {
-                    failed.push(ScanFailure {
-                        path: dir.clone(),
-                        reason: format!("scan failed: {error}"),
-                    });
-                    continue;
-                }
-            };
-
-            let mut found = HashSet::<String>::new();
-            for info in infos {
-                found.insert(path_key(&info.path));
-                let key = (path_key(&info.path), info.unique_id.to_ascii_lowercase());
-                if seen.insert(key) {
-                    plugins.push(ScannedPlugin::from_info(info));
-                }
-            }
-
-            for path in expected {
-                if !found.contains(&path_key(&path)) {
-                    // VERIFY: PluginScanner::scan_path logs and skips a bundle
-                    // that fails to load, so this list is inferred from the
-                    // bundles that produced no loadable effect class. It may
-                    // also contain instruments, which the scanner currently
-                    // reports as "Audio Module Class" effects only.
-                    failed.push(ScanFailure {
-                        path,
-                        reason: "no loadable effect class returned (instrument, unsupported, or failed to load)".to_string(),
-                    });
-                }
-            }
-        }
-
-        plugins.sort_by(|a, b| {
-            a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
-                .then_with(|| a.class_id.cmp(&b.class_id))
-        });
-
-        Ok(ScanOutcome {
-            dirs: scan_dirs,
-            plugins,
-            failed,
-            elapsed_ms: started.elapsed().as_millis(),
-        })
-    }
-
     fn load(
         &self,
         plugin: &ScannedPlugin,
@@ -391,21 +426,20 @@ impl PluginBackend for TruceRackBackend {
         sample_rate: f64,
         block_size: usize,
     ) -> CliResult<Self::Plugin> {
+        // One instance per job: the reported latency comes from this instance,
+        // not from a throw-away impulse probe.
         let actual = self.load_raw(plugin, state, sample_rate, block_size)?;
-        let latency_samples = match self.probe_latency(plugin, state, sample_rate, block_size) {
-            Ok(latency) => latency,
-            Err(error) => {
-                eprintln!(
-                    "warning: latency probe failed for {}: {}",
-                    plugin.path.display(),
-                    error
-                );
-                0
-            }
-        };
+        let reported = actual.reported_latency_samples();
         Ok(HostedPlugin {
             plugin: actual,
-            latency_samples,
+            latency_samples: reported.unwrap_or(0),
+            latency_reported: reported.is_some(),
+        })
+    }
+
+    fn latency_warning(&self, plugin: &Self::Plugin) -> Option<String> {
+        (!plugin.latency_reported).then(|| {
+            "plugin did not report latency; assuming 0 samples".to_string()
         })
     }
 
@@ -414,13 +448,6 @@ impl PluginBackend for TruceRackBackend {
             .plugin
             .save_state()
             .map_err(|error| state_error("save state", error))
-    }
-
-    fn set_state(&self, plugin: &mut Self::Plugin, state: &[u8]) -> CliResult<()> {
-        plugin
-            .plugin
-            .load_state(state)
-            .map_err(|error| state_error("set state", error))
     }
 
     fn process_block(
@@ -555,20 +582,165 @@ fn validate_scan_dir(dir: &Path) -> CliResult<PathBuf> {
     Ok(dir.to_path_buf())
 }
 
-fn vst3_bundles(dir: &Path) -> Vec<PathBuf> {
+fn probe_into(
+    bundle: &Path,
+    timeout_ms: u64,
+    plugins: &mut Vec<ScannedPlugin>,
+    failed: &mut Vec<ScanFailure>,
+    seen_classes: &mut HashSet<(String, String)>,
+) {
+    match probe_bundle(bundle, timeout_ms) {
+        Ok(classes) if classes.is_empty() => failed.push(ScanFailure {
+            path: bundle.to_path_buf(),
+            reason: "no effect or instrument class found".to_string(),
+        }),
+        Ok(classes) => {
+            for class in classes {
+                let key = (path_key(&class.path), class.class_id.to_ascii_lowercase());
+                if seen_classes.insert(key) {
+                    plugins.push(ScannedPlugin::from_probe(class));
+                }
+            }
+        }
+        Err(reason) => failed.push(ScanFailure {
+            path: bundle.to_path_buf(),
+            reason,
+        }),
+    }
+}
+
+fn sort_plugins(plugins: &mut [ScannedPlugin]) {
+    plugins.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.class_id.cmp(&b.class_id))
+    });
+}
+
+/// Standard folders first, then custom ones, without duplicates. A custom
+/// folder never drops a standard folder from the scan.
+fn merge_scan_dirs(defaults: Vec<PathBuf>, custom: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for dir in defaults.into_iter().chain(custom.iter().cloned()) {
+        if seen.insert(path_key(&dir)) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+/// Every `.vst3` entry at or below `root`, up to `max_depth` directories deep.
+/// `.VST3` and `.vst3` are both matched; the extension test is
+/// case-insensitive because Windows installers are inconsistent about it.
+fn discover_bundles(root: &Path, max_depth: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    visit_bundles(root, 0, max_depth, &mut out);
+    out.sort_by(|a, b| path_key(a).cmp(&path_key(b)));
+    out
+}
+
+fn visit_bundles(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return;
     };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .map(|name| name.to_ascii_lowercase().ends_with(".vst3"))
-                .unwrap_or(false)
-        })
-        .collect()
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.to_ascii_lowercase().ends_with(".vst3"))
+            .unwrap_or(false)
+        {
+            out.push(path);
+            continue;
+        }
+        if depth >= max_depth {
+            continue;
+        }
+        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            visit_bundles(&path, depth + 1, max_depth, out);
+        }
+    }
+}
+
+/// Probe one bundle in a child process of this same executable.
+///
+/// A plugin that crashes or hangs while its module loads takes the child down
+/// with it; the parent only ever sees an exit code or a timeout. The child
+/// writes the classes to a temp file so plugin stdout can never corrupt the
+/// result.
+fn probe_bundle(bundle: &Path, timeout_ms: u64) -> Result<Vec<ProbeClass>, String> {
+    static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("could not locate the host executable: {error}"))?;
+    let out_path = std::env::temp_dir().join(format!(
+        "blahblah-vst-probe-{}-{}.json",
+        std::process::id(),
+        PROBE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    let mut command = Command::new(exe);
+    command
+        .arg("scan-one")
+        .arg("--path")
+        .arg(bundle)
+        .arg("--out")
+        .arg(&out_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: one probe per bundle must not flash a console.
+        command.creation_flags(0x0800_0000);
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not start a probe process: {error}"))?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    let _ = std::fs::remove_file(&out_path);
+                    return Err(match status.code() {
+                        Some(code) => {
+                            format!("crashed or failed while scanning (exit code {code})")
+                        }
+                        None => "crashed while scanning (no exit code)".to_string(),
+                    });
+                }
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&out_path);
+                    return Err(format!("timed out after {timeout_ms} ms"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&out_path);
+                return Err(format!("probe process failed: {error}"));
+            }
+        }
+    }
+
+    let text = std::fs::read_to_string(&out_path)
+        .map_err(|error| format!("probe wrote no result: {error}"))?;
+    let _ = std::fs::remove_file(&out_path);
+    serde_json::from_str(&text).map_err(|error| {
+        // A truncated result means the probe died after it started writing;
+        // report it the same way as any other crash so it is marked unstable.
+        format!("probe crashed while writing its result ({error})")
+    })
 }
 
 fn path_key(path: &Path) -> String {
@@ -605,4 +777,76 @@ fn state_error(stage: &str, error: RackError) -> CliError {
         _ => ErrorCode::LoadFailed,
     };
     CliError::new(code, format!("{stage}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "blahblah-scan-test-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp root");
+        root
+    }
+
+    fn touch(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dir");
+        }
+        std::fs::write(path, b"bundle").expect("write bundle marker");
+    }
+
+    #[test]
+    fn merge_scan_dirs_keeps_standard_folders_and_dedupes() {
+        let defaults = vec![PathBuf::from(r"C:\Program Files\Common Files\VST3")];
+        let custom = vec![
+            PathBuf::from(r"D:\Plugins"),
+            PathBuf::from(r"d:\plugins"),
+            PathBuf::from(r"C:\Program Files\Common Files\VST3"),
+        ];
+        let merged = merge_scan_dirs(defaults, &custom);
+        assert_eq!(
+            merged,
+            vec![
+                PathBuf::from(r"C:\Program Files\Common Files\VST3"),
+                PathBuf::from(r"D:\Plugins"),
+            ]
+        );
+    }
+
+    #[test]
+    fn discover_bundles_matches_case_and_stops_at_four_levels() {
+        let root = temp_root("depth");
+        touch(&root.join("Top.VST3"));
+        touch(&root.join("Vendor").join("Nested.vst3"));
+        touch(&root.join("a/b/c/d/Deep.vst3"));
+        touch(&root.join("a/b/c/d/e/TooDeep.vst3"));
+        touch(&root.join("Unrelated.txt"));
+
+        let found = discover_bundles(&root, MAX_SCAN_DEPTH);
+        let names: Vec<String> = found
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .expect("file name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+
+        assert!(names.contains(&"Top.VST3".to_string()));
+        assert!(names.contains(&"Nested.vst3".to_string()));
+        assert!(names.contains(&"Deep.vst3".to_string()));
+        assert!(!names.contains(&"TooDeep.vst3".to_string()));
+        assert!(!names.contains(&"Unrelated.txt".to_string()));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

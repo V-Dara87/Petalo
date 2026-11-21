@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderPlus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, FolderPlus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   addVstScanDir,
   formatScanAge,
   getVstScanDirs,
+  isEffectPlugin,
   loadVstScanCache,
   removeVstScanDir,
   scanVstPluginsCached,
+  unstableWarning,
 } from '../../services/vstScanCache';
 import { describeVstSupport, inspectVstSupport } from '../../services/vstDiagnostics';
 
 /**
- * Effect picker. Only VST3 effects are offered; instruments and note effects
- * are listed as disabled with an explanation rather than silently hidden.
+ * Effect picker. Instruments are kept in a folded, greyed section with an
+ * explicit warning instead of being hidden (so a missing Plugin is never
+ * mistaken for an unsupported one). A Plugin that crashed while scanning is
+ * marked but can still be picked.
  */
 export function PluginPicker({ onPick, onClose, style }) {
   const [cache, setCache] = useState(() => loadVstScanCache());
@@ -82,6 +86,40 @@ export function PluginPicker({ onPick, onClose, style }) {
     });
   }, [cache.plugins, query]);
 
+  const effects = useMemo(() => filtered.filter(isEffectPlugin), [filtered]);
+  const instruments = useMemo(() => filtered.filter((plugin) => !isEffectPlugin(plugin)), [filtered]);
+  const skipped = cache.failed || [];
+  const scanned = cache.scannedAt > 0;
+
+  const renderItem = (plugin, { disabled }) => {
+    const warning = unstableWarning(cache, plugin.path);
+    return (
+      <button
+        key={`${plugin.path}-${plugin.classId}`}
+        type="button"
+        className={`fx-picker-item ${disabled ? 'is-disabled' : ''}`}
+        disabled={disabled}
+        onClick={() => onPick(plugin)}
+        title={
+          disabled
+            ? 'Instrument plugins are not supported yet.'
+            : plugin.path
+        }
+      >
+        <span className="fx-picker-name">{plugin.name || 'VST3 plugin'}</span>
+        <span className="fx-picker-meta">
+          {plugin.vendor || 'Unknown vendor'}
+          {plugin.category && plugin.category !== 'effect' ? ` · ${plugin.category}` : ''}
+          {warning && (
+            <span className="fx-picker-unstable" title={warning.reason}>
+              <AlertTriangle size={9} /> crashed last time
+            </span>
+          )}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <>
       <div className="fx-picker-backdrop" onMouseDown={onClose} />
@@ -98,7 +136,7 @@ export function PluginPicker({ onPick, onClose, style }) {
               autoFocus
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search effects"
+              placeholder="Search plugins"
             />
           </div>
           <button type="button" className="fx-icon-btn" onClick={() => refresh(true)} disabled={loading} title="Rescan plugins">
@@ -127,32 +165,47 @@ export function PluginPicker({ onPick, onClose, style }) {
 
         <div className="fx-picker-list">
           {loading && filtered.length === 0 && <div className="fx-picker-empty">Scanning plugin folders...</div>}
-          {!loading && filtered.length === 0 && support?.supported && (
-            <div className="fx-picker-empty">No effects found. Add a folder or rescan.</div>
+          {/* Only claim nothing was found once a scan has actually completed. */}
+          {!loading && scanned && (cache.plugins?.length || 0) === 0 && support?.supported && (
+            <div className="fx-picker-empty">
+              No effects found. Add a folder or rescan.
+              {skipped.length > 0 && ` ${skipped.length} plugin${skipped.length === 1 ? '' : 's'} skipped — see Settings > Audio > Plugins.`}
+            </div>
           )}
-          {filtered.map((plugin) => {
-            const isEffect = plugin.category === 'effect' || plugin.category === 'analyzer' || plugin.category === 'tool';
-            return (
-              <button
-                key={`${plugin.path}-${plugin.classId}`}
-                type="button"
-                className="fx-picker-item"
-                disabled={!isEffect}
-                onClick={() => onPick(plugin)}
-                title={isEffect ? plugin.path : 'Instrument and MIDI plugins are not supported yet.'}
-              >
-                <span className="fx-picker-name">{plugin.name || 'VST3 plugin'}</span>
-                <span className="fx-picker-meta">
-                  {plugin.vendor || 'Unknown vendor'}
-                  {plugin.category && plugin.category !== 'effect' ? ` · ${plugin.category}` : ''}
-                </span>
-              </button>
-            );
-          })}
+          {effects.map((plugin) => renderItem(plugin, { disabled: false }))}
+
+          {instruments.length > 0 && (
+            <details className="fx-picker-instruments">
+              <summary>
+                <ChevronRight size={10} />
+                Instruments ({instruments.length}) — not supported yet
+              </summary>
+              <div className="fx-picker-warning">
+                <AlertTriangle size={10} />
+                Instrument and MIDI plugins are listed so you know the scan found them, but they cannot become Inserts in this release.
+              </div>
+              {instruments.map((plugin) => renderItem(plugin, { disabled: true }))}
+            </details>
+          )}
+
+          {skipped.length > 0 && (
+            <details className="fx-picker-skipped">
+              <summary>
+                <ChevronRight size={10} />
+                Skipped ({skipped.length}) — see Settings for why
+              </summary>
+              {skipped.map((failure) => (
+                <div key={failure.path} className="fx-picker-skipped-item" title={failure.path}>
+                  <span className="fx-picker-skipped-path">{failure.path}</span>
+                  <span className="fx-picker-skipped-reason">{failure.reason}</span>
+                </div>
+              ))}
+            </details>
+          )}
         </div>
 
         <div className="fx-picker-foot">
-          <span>{formatScanAge(cache.scannedAt)} · {filtered.length} effect{filtered.length === 1 ? '' : 's'}</span>
+          <span>{formatScanAge(cache.scannedAt)} · {effects.length} effect{effects.length === 1 ? '' : 's'}</span>
           <span>Instruments / MIDI are disabled in this release.</span>
         </div>
       </div>

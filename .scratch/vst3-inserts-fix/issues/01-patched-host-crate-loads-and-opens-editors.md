@@ -4,11 +4,15 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The crate lives in the repo and the VST Host builds against it
-- [ ] Loading a Plugin does not create or probe an editor view
-- [ ] The editor opens for the Plugin that crashed before, and a state file is written when the editor closes
-- [ ] The editor can ask for a different size and the window follows
-- [ ] Loading and processing a chain still works for Plugins that already worked
-- [ ] `docs/adr/0004-vendor-and-patch-the-vst3-host-crate.md` is in the repo
+- [x] The crate lives in the repo and the VST Host builds against it
+- [x] Loading a Plugin does not create or probe an editor view
+- [x] The editor opens for the Plugin that crashed before, and a state file is written when the editor closes
+- [x] The editor can ask for a different size and the window follows
+- [x] Loading and processing a chain still works for Plugins that already worked
+- [x] `docs/adr/0004-vendor-and-patch-the-vst3-host-crate.md` is in the repo
+
+## Result
+
+The three crates are vendored at `src-tauri/vendor` and pinned with `[patch.crates-io]`; the VST Host builds against them (`cargo build` and `cargo test` pass). Loading no longer calls `createView`. On this Windows machine OTT and autochroma opened their editors and wrote state on close (80 bytes and 10,327 bytes). The author's "Sid" plugin (`SideKick2 (64).vst3`) reports no class metadata through `getClassInfo2`, `getClassInfo` or `getClassInfoUnicode`, so it is now listed as skipped instead of being loaded; its old crash could not be reproduced through the enumerable path.

@@ -20,7 +20,7 @@ import { formatTimecode } from '../../utils/timeFormat';
 import { isVideoEntity, isTransitionClipEntity } from '../../engine/ecs';
 import { auditTransitionClips, buildMediaDurationsFromAssets } from '../../engine/renderPipeline';
 import { isTauri } from '../../services/tauriFsAdapter';
-import { isFxChainActive } from '../../utils/fxChain';
+import { failedInsertTrackNames, isFxChainActive } from '../../utils/fxChain';
 import { bounceTracksForExport, mixTrackFxBounces } from '../../services/trackFxBounce';
 import { openExportFileStream } from '../../services/exportFileStream';
 import {
@@ -134,6 +134,10 @@ export function ExportModal({
   // card. Web fallback keeps downloadUrl + the <a download> anchor.
   const [savedFilePath, setSavedFilePath] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+  // Tracks whose Insert Chain failed. Set while export waits for the author to
+  // choose "export anyway" (dry audio) or cancel.
+  const [fxDryPrompt, setFxDryPrompt] = useState(null);
+  const fxDryResolveRef = useRef(null);
   // 'idle' | 'mixing' | 'mixed' | 'encoding' | 'silent'
   const [audioStatus, setAudioStatus] = useState('idle');
  
@@ -247,7 +251,25 @@ export function ExportModal({
     : [];
  
   const handleCancelExport = () => {
+    // If the export is waiting on the failed-insert question, answer it too, so
+    // the export promise settles instead of hanging behind the modal.
+    const resolve = fxDryResolveRef.current;
+    fxDryResolveRef.current = null;
+    setFxDryPrompt(null);
+    if (resolve) resolve(false);
     abortRef.current = true;
+  };
+
+  const askAboutFailedInserts = (names) => new Promise((resolve) => {
+    fxDryResolveRef.current = resolve;
+    setFxDryPrompt({ names });
+  });
+
+  const answerFailedInserts = (proceed) => {
+    setFxDryPrompt(null);
+    const resolve = fxDryResolveRef.current;
+    fxDryResolveRef.current = null;
+    if (resolve) resolve(proceed);
   };
  
   const handleRevealSavedFile = async () => {
@@ -402,6 +424,18 @@ export function ExportModal({
               fxBounces = fxResult.bounces;
               if (fxBounces.length > 0) {
                 skipTrackIds = new Set(fxBounces.map((bounce) => bounce.trackId));
+              }
+              // A failed Insert Chain is never silently skipped: list every
+              // affected track and let the author decide before any audio is
+              // written.
+              const failedNames = failedInsertTrackNames(tracks, fxResult.failedTrackIds);
+              if (failedNames.length > 0) {
+                const proceed = await askAboutFailedInserts(failedNames);
+                if (!proceed) {
+                  abortRef.current = true;
+                  setIsExporting(false);
+                  return;
+                }
               }
             } catch (fxError) {
               console.warn('Export audio: FX bounce failed, using dry tracks:', fxError);
@@ -800,6 +834,34 @@ export function ExportModal({
         </div>
  
         <div className="modal-body export-body">
+          {fxDryPrompt && (
+            <div className="export-fx-dry-prompt" role="alertdialog" aria-label="Insert chains failed">
+              <div className="export-fx-dry-title">
+                <AlertCircle size={13} />
+                <span>
+                  {fxDryPrompt.names.length === 1
+                    ? '1 track has a failed Insert Chain'
+                    : `${fxDryPrompt.names.length} tracks have failed Insert Chains`}
+                </span>
+              </div>
+              <ul className="export-fx-dry-list">
+                {fxDryPrompt.names.map((name, index) => (
+                  <li key={`${name}-${index}`}>{name}</li>
+                ))}
+              </ul>
+              <p className="export-fx-dry-text">
+                Those tracks would export their unprocessed (dry) audio. Every other track keeps its effects.
+              </p>
+              <div className="export-fx-dry-actions">
+                <button type="button" className="unity-btn" onClick={() => answerFailedInserts(false)}>
+                  Cancel export
+                </button>
+                <button type="button" className="unity-btn unity-btn-primary" onClick={() => answerFailedInserts(true)}>
+                  Export anyway with dry audio
+                </button>
+              </div>
+            </div>
+          )}
           {errorMessage && (
             <div className="json-error-banner">
               <AlertCircle size={14} />
