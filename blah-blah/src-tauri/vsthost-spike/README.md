@@ -328,10 +328,14 @@ rather than probed).
 - **Build/tests:** `cargo build --release` and `cargo test` passed (1 test at
   the time; the crate now also tests folder discovery and scan-dir merging).
 
-A separate iZotope **VEA** scan succeeded, but state/process/impulse/tail
-segfaulted during load with exit 139. That is recorded here as crash behavior;
-in the current build such a bundle is skipped by the scan probe with its exit
-code instead of taking the scan down.
+iZotope **VEA** (`iZotope\VEA.vst3`) used to fault with an access violation
+during load in every command. The current host serves the `IMessage` /
+`IAttributeList` objects its controller asks for and treats its `E_NOTIMPL`
+`setProcessing` answer as success, so all commands complete on the same machine:
+`state` writes 32,932 bytes and reports 4,063 samples of latency, `process`
+renders a 1 s input at 0.02x realtime (the tail stays above -80 dBFS until the
+5 s tail limit), and the editor opens at 600x400 and saves 32,936 bytes on
+close.
 
 ## Known limitations
 

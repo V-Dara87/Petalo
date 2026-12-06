@@ -17,13 +17,16 @@ import {
 } from '../../services/packageManager.js';
 import { addPhrase } from '../../engine/subtitleTrack.js';
 import {
+  ASR_ENGINE_GEMINI,
   ASR_ENGINE_QWEN3,
   QWEN3_ALIGNER_PACKAGE_ID,
   getEngineLabel,
   getModelEngine,
+  isGeminiAsrPackage,
   isQwen3AsrPackage,
   listAsrModelsForLanguage,
 } from '../../engine/asrEngines.js';
+import { loadAsrSettings } from '../../services/asrSettings.js';
 import {
   QWEN3_ASR_MODEL_REPO,
   cancelQwenAsr,
@@ -55,9 +58,12 @@ export function AutoSubtitleGenerateButton({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState('en');
+  const [targetLanguage, setTargetLanguage] = useState('');
+  const [granularity, setGranularity] = useState('phrase');
   const [selectedModelId, setSelectedModelId] = useState('whisper-small');
   const [availableModels, setAvailableModels] = useState([]);
   const [modelInstalled, setModelInstalled] = useState(false);
+  const [hasGeminiKey, setHasGeminiKey] = useState(() => Boolean(loadAsrSettings().geminiApiKey));
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationProgress, setGenerationProgress] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
@@ -74,7 +80,9 @@ export function AutoSubtitleGenerateButton({
   const engine = getModelEngine(selectedPackage);
   const engineLabel = getEngineLabel(engine);
   const isQwen = engine === ASR_ENGINE_QWEN3;
+  const isGemini = engine === ASR_ENGINE_GEMINI;
   const qwenReady = !isQwen || (!setupChecking && Boolean(setupStatus?.ready));
+  const geminiReady = !isGemini || hasGeminiKey;
   // Word timings need BOTH the aligner package and the user's consent: it is a
   // second 0.6B model loaded next to the ASR model.
   const useWordTimings = isQwen && alignerInstalled && wordTimings;
@@ -100,6 +108,10 @@ export function AutoSubtitleGenerateButton({
     let cancelled = false;
 
     async function checkModels() {
+      const asrSettings = loadAsrSettings();
+      const geminiKeyPresent = Boolean(asrSettings.geminiApiKey);
+      setHasGeminiKey(geminiKeyPresent);
+
       const [allForLang, installed, alignerIsInstalled] = await Promise.all([
         listAsrModelsForLanguage(selectedLanguage),
         listInstalledPackages(),
@@ -114,12 +126,22 @@ export function AutoSubtitleGenerateButton({
 
       const installedIds = new Set((installed || []).map((pkg) => pkg.id));
       const keepCurrent = models.find((m) => m.id === selectedModelId);
-      const firstInstalled = models.find((m) => installedIds.has(m.id));
-      const nextModel = keepCurrent || firstInstalled || models[0] || null;
+      const preferredGemini = models.find((m) => m.id === asrSettings.geminiModel);
+      const firstReady = models.find((m) =>
+        isGeminiAsrPackage(m) ? geminiKeyPresent : installedIds.has(m.id)
+      );
+      const nextModel =
+        keepCurrent ||
+        (selectedLanguage === 'km' && geminiKeyPresent ? preferredGemini : null) ||
+        firstReady ||
+        models[0] ||
+        null;
       const nextId = nextModel?.id || 'whisper-small';
 
       setSelectedModelId(nextId);
-      setModelInstalled(nextModel ? installedIds.has(nextModel.id) : false);
+      setModelInstalled(
+        nextModel ? isGeminiAsrPackage(nextModel) || installedIds.has(nextModel.id) : false
+      );
       setSetupStatus(null);
     }
 
@@ -168,11 +190,17 @@ export function AutoSubtitleGenerateButton({
     };
   }, [isOpen, isDesktop, isQwen]);
 
-  // When model selection changes, check if installed
+  // When model selection changes, check if installed (Gemini cloud models are always ready)
   const handleModelChange = async (modelId) => {
     setSelectedModelId(modelId);
-    const isInst = await isPackageInstalled(modelId);
-    setModelInstalled(isInst);
+    const chosen = availableModels.find((m) => m.id === modelId);
+    if (isGeminiAsrPackage(chosen) || modelId.startsWith('gemini-')) {
+      setModelInstalled(true);
+      setHasGeminiKey(Boolean(loadAsrSettings().geminiApiKey));
+    } else {
+      const isInst = await isPackageInstalled(modelId);
+      setModelInstalled(isInst);
+    }
     setErrorMessage(null);
   };
 
@@ -187,6 +215,8 @@ export function AutoSubtitleGenerateButton({
         entity: selectedEntity,
         mediaAssets,
         language: selectedLanguage,
+        targetLanguage: isGemini ? targetLanguage : '',
+        granularity: isGemini ? granularity : 'phrase',
         modelId: selectedModelId,
         withWordTimings: useWordTimings,
         onProgress: (p) => {
@@ -337,6 +367,65 @@ export function AutoSubtitleGenerateButton({
               </span>
             )}
           </div>
+
+          {/* Subtitle output language / direct translation (Gemini only) */}
+          {isGemini && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <label style={{ fontSize: 9, color: 'var(--unity-text-dim)', textTransform: 'uppercase', fontWeight: 600 }}>
+                Subtitle Language (Optional Translate)
+              </label>
+              <select
+                className="inspector-select"
+                style={{ fontSize: 11, padding: '3px 6px', width: '100%' }}
+                value={targetLanguage}
+                onChange={(e) => setTargetLanguage(e.target.value)}
+                disabled={isGenerating}
+              >
+                <option value="">Same as audio (transcribe)</option>
+                {WHISPER_LANGUAGES.filter((l) => l.code !== 'auto').map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    Translate to {lang.label} ({lang.code})
+                  </option>
+                ))}
+              </select>
+
+              <label style={{ fontSize: 9, color: 'var(--unity-text-dim)', textTransform: 'uppercase', fontWeight: 600, marginTop: 4 }}>
+                Subtitle Style
+              </label>
+              <select
+                className="inspector-select"
+                style={{ fontSize: 11, padding: '3px 6px', width: '100%' }}
+                value={granularity}
+                onChange={(e) => setGranularity(e.target.value)}
+                disabled={isGenerating}
+              >
+                <option value="phrase">Normal phrases</option>
+                <option value="short">Short chunks (2–4 words)</option>
+                <option value="word">Word-by-word (1–2 words)</option>
+              </select>
+            </div>
+          )}
+
+          {/* Gemini API key warning */}
+          {isGemini && !hasGeminiKey && (
+            <div
+              style={{
+                fontSize: 10,
+                color: '#f59e0b',
+                background: 'rgba(245, 158, 11, 0.1)',
+                padding: '6px 8px',
+                borderRadius: 4,
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 5,
+              }}
+            >
+              <AlertCircle size={12} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>
+                Gemini API key is not set. Add your key in Settings → Speech Recognition.
+              </span>
+            </div>
+          )}
 
           {/* Word-level timings (optional forced aligner) */}
           {isQwen && (
@@ -547,7 +636,7 @@ export function AutoSubtitleGenerateButton({
               type="button"
               className="unity-btn unity-btn-primary btn-xs"
               style={{ flex: 1, justifyContent: 'center' }}
-              disabled={!modelInstalled || isGenerating || !qwenReady}
+              disabled={!modelInstalled || isGenerating || !qwenReady || !geminiReady}
               onClick={handleGenerate}
             >
               {isGenerating ? (

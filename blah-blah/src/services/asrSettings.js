@@ -17,16 +17,28 @@ import { readJson, writeJson } from '../utils/appStorage.js';
 
 const STORAGE_KEY = 'blahblah.asrSettings.v1';
 
+export const GEMINI_ASR_MODELS = Object.freeze([
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recommended)' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Highest accuracy)' },
+  { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
+]);
+
 export const ASR_DEFAULTS = Object.freeze({
   pythonPath: 'python',
+  geminiApiKey: '',
+  geminiModel: 'gemini-2.5-flash',
 });
 
 /** Coerce any stored/partial value into a complete settings object. */
 export function sanitizeAsrSettings(candidate) {
   const c = candidate && typeof candidate === 'object' ? candidate : {};
   const rawPath = typeof c.pythonPath === 'string' ? c.pythonPath.trim() : '';
+  const rawKey = typeof c.geminiApiKey === 'string' ? c.geminiApiKey.trim() : '';
+  const rawGeminiModel = typeof c.geminiModel === 'string' ? c.geminiModel.trim() : '';
   return {
     pythonPath: rawPath || ASR_DEFAULTS.pythonPath,
+    geminiApiKey: rawKey || ASR_DEFAULTS.geminiApiKey,
+    geminiModel: rawGeminiModel || ASR_DEFAULTS.geminiModel,
   };
 }
 

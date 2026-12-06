@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="40%" r="70%">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#0b1020" />
+    </radialGradient>
+
+    <linearGradient id="petal1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+
+    <linearGradient id="petal2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+
+    <linearGradient id="petal3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f472b6" />
+      <stop offset="100%" stop-color="#fb7185" />
+    </linearGradient>
+
+    <linearGradient id="petal4" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2dd4bf" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+
+    <linearGradient id="petal5" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a78bfa" />
+      <stop offset="100%" stop-color="#f472b6" />
+    </linearGradient>
+
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#e0f2fe" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.9" />
+    </radialGradient>
+  </defs>
+
+  <!-- App Icon Base -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGrad)" stroke="rgba(255,255,255,0.08)" stroke-width="4" />
+
+  <!-- 5 Overlapping Geometric Petals -->
+  <g transform="translate(256, 256)">
+    <path d="M 0 -22 C 42 -68, 54 -146, 0 -184 C -54 -146, -42 -68, 0 -22 Z" fill="url(#petal1)" opacity="0.92" transform="rotate(0)" />
+    <path d="M 0 -22 C 42 -68, 54 -146, 0 -184 C -54 -146, -42 -68, 0 -22 Z" fill="url(#petal2)" opacity="0.90" transform="rotate(72)" />
+    <path d="M 0 -22 C 42 -68, 54 -146, 0 -184 C -54 -146, -42 -68, 0 -22 Z" fill="url(#petal3)" opacity="0.90" transform="rotate(144)" />
+    <path d="M 0 -22 C 42 -68, 54 -146, 0 -184 C -54 -146, -42 -68, 0 -22 Z" fill="url(#petal5)" opacity="0.90" transform="rotate(216)" />
+    <path d="M 0 -22 C 42 -68, 54 -146, 0 -184 C -54 -146, -42 -68, 0 -22 Z" fill="url(#petal4)" opacity="0.92" transform="rotate(288)" />
+
+    <!-- Subtle inner petal veins -->
+    <g stroke="#ffffff" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round" fill="none">
+      <line x1="0" y1="-34" x2="0" y2="-130" transform="rotate(0)" />
+      <line x1="0" y1="-34" x2="0" y2="-130" transform="rotate(72)" />
+      <line x1="0" y1="-34" x2="0" y2="-130" transform="rotate(144)" />
+      <line x1="0" y1="-34" x2="0" y2="-130" transform="rotate(216)" />
+      <line x1="0" y1="-34" x2="0" y2="-130" transform="rotate(288)" />
+    </g>
+
+    <!-- Luminous Flower Core -->
+    <circle cx="0" cy="0" r="24" fill="url(#coreGlow)" />
+  </g>
+</svg>

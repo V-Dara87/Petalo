@@ -37,6 +37,12 @@ import {
   startBridgeServer,
   validateBridgeCommand,
   DEFAULT_BRIDGE_PORT,
+  setSubtitles,
+  addSubtitlePhrase,
+  listSubtitles,
+  clearSubtitles,
+  analyzeAudioSpeechSpans,
+  snapSubtitlesToAudio,
 } from '../../blahblah-core/src/index.js';
 
 function parseArgs(args) {
@@ -111,6 +117,12 @@ Usage:
 
   blahblah keyframe add --id <id> --field <name> --time <sec> --value <val> [--ease <ease>] [--track-key <key>] [--dir <path>] [--json]
   blahblah keyframe list --id <id> [--dir <path>] [--json]
+
+  blahblah subtitle list [--id <entityId>] [--dir <path>] [--json]
+  blahblah subtitle analyze --file <mediaPath> [--start <sec>] [--duration <sec>] [--noise-db <-32>] [--min-silence <0.25>] [--json]
+  blahblah subtitle set [--id <entityId>] [--phrases <json>] [--file <json|srt>] [--mode <replace|append>] [--granularity <phrase|short|word>] [--max-words <n>] [--track <id>] [--name <name>] [--start <sec>] [--duration <sec>] [--dir <path>] [--json]
+  blahblah subtitle add --id <entityId> --start <sec> --end <sec> --text <text> [--lang <code>] [--emphasis] [--dir <path>] [--json]
+  blahblah subtitle clear --id <entityId> [--dir <path>] [--json]
 
   blahblah script new <name> [--type <canvas|motion|react|codesnippet>] [--force] [--dir <path>] [--json]
   blahblah script list [--dir <path>] [--json]
@@ -497,6 +509,112 @@ Usage:
         return;
       }
       throw new Error(`Unknown bridge subcommand: "${subcommand}"`);
+    }
+
+    // ─── SUBTITLE COMMANDS ─────────────────────────────────────────────────
+    if (command === 'subtitle') {
+      if (subcommand === 'list') {
+        const entityId = options.id || positional[2];
+        const { project } = await loadProject(projectDir);
+        const res = listSubtitles(project, { entityId });
+        printOutput(res, options);
+        return;
+      }
+      if (subcommand === 'analyze') {
+        const fileArg = options.file || positional[2];
+        if (!fileArg) {
+          throw new Error('--file <mediaPath> is required.');
+        }
+        const mediaPath = path.isAbsolute(fileArg) ? fileArg : path.resolve(projectDir, fileArg);
+        const res = await analyzeAudioSpeechSpans(mediaPath, {
+          startTime: numberOption(options, 'start', 0),
+          duration: options.duration !== undefined ? numberOption(options, 'duration') : undefined,
+          noiseDb: numberOption(options, 'noise-db', -32),
+          minSilenceSeconds: numberOption(options, 'min-silence', 0.25),
+          voiceOnly: options['voice-only'] !== false,
+        });
+        printOutput(res, options, `✓ Found ${res.speechSpans.length} speech span(s) in ${res.duration}s`);
+        return;
+      }
+      if (subcommand === 'set') {
+        const entityId = options.id || positional[2];
+        let phrases;
+        let srt;
+        if (options.file) {
+          const raw = await fs.readFile(path.resolve(options.file), 'utf8');
+          if (options.file.toLowerCase().endsWith('.srt')) {
+            srt = raw;
+          } else {
+            phrases = JSON.parse(raw);
+          }
+        } else if (options.srt) {
+          srt = await fs.readFile(path.resolve(options.srt), 'utf8');
+        } else if (options.phrases) {
+          phrases = JSON.parse(options.phrases);
+        } else {
+          throw new Error('Provide --phrases <json>, --file <path>, or --srt <path>.');
+        }
+
+        const res = await updateProject(projectDir, (project) =>
+          setSubtitles(project, {
+            entityId,
+            phrases,
+            srt,
+            mode: options.mode || 'replace',
+            granularity: options.granularity || 'phrase',
+            maxWords: options['max-words'] !== undefined ? numberOption(options, 'max-words') : undefined,
+            trackId: options.track,
+            name: options.name || 'Subtitles',
+            startTime: numberOption(options, 'start', 0),
+            duration: options.duration !== undefined ? numberOption(options, 'duration') : undefined,
+          })
+        );
+        printOutput(res, options, `✓ Set ${res.count} subtitle phrase(s) on "${res.entityName}" (${res.entityId})`);
+        return;
+      }
+      if (subcommand === 'add') {
+        const entityId = options.id || positional[2];
+        const res = await updateProject(projectDir, (project) =>
+          addSubtitlePhrase(project, {
+            entityId,
+            startTime: numberOption(options, 'start'),
+            endTime: numberOption(options, 'end'),
+            text: options.text,
+            language: options.lang,
+            emphasis: options.emphasis === true ? true : undefined,
+          })
+        );
+        printOutput(res, options, `✓ Added subtitle phrase (${res.count} total) on "${entityId}"`);
+        return;
+      }
+      if (subcommand === 'clear') {
+        const entityId = options.id || positional[2];
+        const res = await updateProject(projectDir, (project) =>
+          clearSubtitles(project, { entityId })
+        );
+        printOutput(res, options, `✓ Cleared ${res.removed} subtitle phrase(s) on "${entityId}"`);
+        return;
+      }
+      if (subcommand === 'snap') {
+        const entityId = options.id || positional[2];
+        const fileArg = options.file;
+        if (!entityId || !fileArg) {
+          throw new Error('--id <entityId> and --file <mediaPath> are required.');
+        }
+        const mediaPath = path.isAbsolute(fileArg) ? fileArg : path.resolve(projectDir, fileArg);
+        const { project } = await loadProject(projectDir);
+        const current = listSubtitles(project, { entityId });
+        const snapped = await snapSubtitlesToAudio(mediaPath, current.phrases, {
+          windowSeconds: numberOption(options, 'window', 0.25),
+          voiceOnly: options['voice-only'] !== false,
+        });
+        const res = await updateProject(projectDir, (p) =>
+          setSubtitles(p, { entityId, phrases: snapped, mode: 'replace' })
+        );
+        printOutput(res, options, `✓ Snapped ${res.count} subtitle phrase(s) to audio valleys`);
+        return;
+      }
+      throw new Error(`Unknown subtitle subcommand: "${subcommand}"`);
     }
 
     throw new Error(`Unknown command "${command}". Run 'blahblah help' for usage.`);

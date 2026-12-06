@@ -12,6 +12,7 @@ import {
   Package,
   MessageSquare,
   FileCode,
+  Captions,
 } from 'lucide-react';
 
 /**
@@ -32,6 +33,7 @@ export const DOCK_WINDOW_ICONS = {
   Package,
   MessageSquare,
   FileCode,
+  Captions,
 };
 
 export function getDockWindowIcon(iconName) {

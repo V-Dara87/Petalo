@@ -8,8 +8,11 @@ The VST Host builds on `truce-rack-vst3`, which skips parts of the VST3 host con
 
 `src-tauri/vendor/` holds `truce-rack`, `truce-rack-core` and `truce-rack-vst3`, pinned by `[patch.crates-io]` in `src-tauri/vsthost-spike/Cargo.toml`. The VST3 wrapper carries these changes:
 
-- A host application (`IHostApplication`) is passed to `IComponent::initialize` and `IEditController::initialize` instead of NULL.
+- A host application (`IHostApplication`) is passed to `IComponent::initialize` instead of NULL; `IEditController::initialize` gets the component handler, which also exposes `IHostApplication` for controllers that query the host from that context.
 - An `IComponentHandler` is installed on the controller, so an editor's first parameter change does not dereference a NULL handler.
+- `IHostApplication::createInstance` serves the host `IMessage` and `IAttributeList` classes, so a plugin that exchanges messages between component and controller (iZotope VEA) does not fault on `kNoInterface`. Message IDs are kept as NUL-terminated C strings, because plugins compare them with `strcmp`/`strlen` and reject or mis-read a bare byte buffer.
+- Windows bundles get the VST3 `InitDll` / `ExitDll` calls around `GetPluginFactory`, and the module stays loaded until the component, controller and host objects are released.
+- `activate` activates every audio bus before `setActive`, and an `E_NOTIMPL` answer from `setProcessing` is treated as success, matching the reference host.
 - An `IPlugFrame` is set on the editor view; a plugin resize request is stored and applied to the host window, which also forwards manual resizes back through `IPlugView::onSize`.
 - State for a split controller is saved and restored through one stream: the component section first, the controller section after it, with the position advancing between them.
 - Scan metadata comes from `IPluginFactory2::getClassInfo2`, which supplies vendor, version and sub-categories; sub-categories decide effect vs instrument vs analyzer/tool.

@@ -43,6 +43,12 @@ import {
   assertAllowedPath,
   isInside,
   atomicWriteFile,
+  setSubtitles,
+  addSubtitlePhrase,
+  listSubtitles,
+  clearSubtitles,
+  analyzeAudioSpeechSpans,
+  snapSubtitlesToAudio,
 } from '../../blahblah-core/src/index.js';
 
 const SERVER_VERSION = '0.2.0';
@@ -383,6 +389,128 @@ export const TOOLS = [
         waitMs: { type: 'number', description: 'Wait up to this many ms (max 30000) for the editor to answer. Default 0.' },
       },
       required: ['dir', 'command'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_list',
+    description:
+      'Lists SubtitleTrack phrases for a specific entity (by entityId) or all subtitle entities in the project.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        entityId: { type: 'string', description: 'Optional entity id or name. Omit to list all subtitle entities.' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_analyze',
+    description:
+      'Analyzes a project media file with ffmpeg silencedetect to return exact physical speech spans ({ start, end }) for tight subtitle-to-voice synchronization.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        file: { type: 'string', description: 'Media file path relative to project folder (e.g. media/clip.mp4)' },
+        startTime: { type: 'number', description: 'Optional start offset in seconds (default 0)' },
+        duration: { type: 'number', description: 'Optional window duration in seconds' },
+        noiseDb: { type: 'number', description: 'Silence threshold in dB (default -32)' },
+        minSilenceSeconds: { type: 'number', description: 'Minimum silence duration in seconds (default 0.25)' },
+        voiceOnly: { type: 'boolean', description: 'Apply 300Hz-3400Hz voice bandpass filter to suppress BGM (default true)' },
+      },
+      required: ['dir', 'file'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_set',
+    description:
+      'Sets or appends timed subtitle phrases (from a `phrases` array or `srt` string) on an entity SubtitleTrack, or creates a new subtitle entity on trackId when entityId is omitted. Supports granularity "phrase", "short", or "word".',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        entityId: { type: 'string', description: 'Existing entity id or name. Omit to create a new subtitle entity.' },
+        phrases: {
+          type: 'array',
+          description: 'Array of timed phrases: [{ startTime, endTime, text, language?, emphasis? }]',
+          items: {
+            type: 'object',
+            properties: {
+              startTime: { type: 'number' },
+              endTime: { type: 'number' },
+              text: { type: 'string' },
+              language: { type: 'string' },
+              emphasis: { type: 'boolean' },
+            },
+            required: ['startTime', 'endTime', 'text'],
+          },
+        },
+        srt: { type: 'string', description: 'Optional SRT subtitle text instead of phrases array.' },
+        mode: { type: 'string', enum: ['replace', 'append'], description: 'replace (default) or append.' },
+        granularity: {
+          type: 'string',
+          enum: ['phrase', 'short', 'word'],
+          description: 'phrase (default), short (2-3 words per subtitle), or word (word-by-word).',
+        },
+        maxWords: { type: 'number', description: 'Max words per chunk when granularity is short or word.' },
+        trackId: { type: 'string', description: 'Track id when creating a new subtitle entity.' },
+        name: { type: 'string', description: 'Entity name when creating a new subtitle entity (default "Subtitles").' },
+        startTime: { type: 'number', description: 'Entity startTime in seconds when creating a new entity (default 0).' },
+        duration: { type: 'number', description: 'Entity duration in seconds when creating a new entity.' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_add',
+    description: 'Adds a single timed subtitle phrase to an entity SubtitleTrack.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        entityId: { type: 'string', description: 'Target entity id or name' },
+        startTime: { type: 'number', description: 'Phrase start time in seconds (entity-local)' },
+        endTime: { type: 'number', description: 'Phrase end time in seconds (entity-local)' },
+        text: { type: 'string', description: 'Subtitle text' },
+        language: { type: 'string', description: 'Optional language code (e.g. km, en, ja)' },
+        emphasis: { type: 'boolean', description: 'Optional emphasis hint' },
+      },
+      required: ['dir', 'entityId', 'startTime', 'endTime', 'text'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_clear',
+    description: 'Removes all subtitle phrases from an entity SubtitleTrack.',
+    annotations: DESTRUCTIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        entityId: { type: 'string', description: 'Target entity id or name' },
+      },
+      required: ['dir', 'entityId'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_snap',
+    description:
+      'Snaps adjacent subtitle phrase boundaries to local voice-energy valleys in a project media file for tighter audio-to-subtitle sync.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        entityId: { type: 'string', description: 'Target subtitle entity id or name' },
+        file: { type: 'string', description: 'Media file path relative to project folder (e.g. media/clip.mp4)' },
+        windowSeconds: { type: 'number', description: 'Max search window around each boundary in seconds (default 0.25)' },
+        voiceOnly: { type: 'boolean', description: 'Apply 300Hz-3400Hz voice bandpass filter (default true)' },
+      },
+      required: ['dir', 'entityId', 'file'],
     },
   },
 ];
@@ -769,6 +897,75 @@ export async function handleToolCall(name, args = {}) {
                 (httpError ? ` (Live bridge: ${httpError})` : ''),
             }),
       };
+    }
+    case 'blahblah_subtitle_analyze': {
+      const dir = requireDir(args);
+      const rel = checkMediaPath(args.file);
+      const mediaPath = path.join(dir, rel);
+      assertAllowedPath(dir, mediaPath, 'mediaPath');
+      return await analyzeAudioSpeechSpans(mediaPath, {
+        startTime: numberOr(args.startTime, 0, 'startTime'),
+        duration: args.duration !== undefined ? numberOr(args.duration, undefined, 'duration') : undefined,
+        noiseDb: numberOr(args.noiseDb, -32, 'noiseDb'),
+        minSilenceSeconds: numberOr(args.minSilenceSeconds, 0.25, 'minSilenceSeconds'),
+        voiceOnly: args.voiceOnly !== false,
+      });
+    }
+    case 'blahblah_subtitle_list': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      return listSubtitles(project, { entityId: args.entityId });
+    }
+    case 'blahblah_subtitle_set': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        setSubtitles(project, {
+          entityId: args.entityId,
+          phrases: args.phrases,
+          srt: args.srt,
+          mode: args.mode || 'replace',
+          granularity: args.granularity || 'phrase',
+          maxWords: args.maxWords !== undefined ? numberOr(args.maxWords, undefined, 'maxWords') : undefined,
+          trackId: args.trackId,
+          name: args.name || 'Subtitles',
+          startTime: numberOr(args.startTime, 0, 'startTime'),
+          duration: args.duration !== undefined ? numberOr(args.duration, undefined, 'duration') : undefined,
+        })
+      );
+    }
+    case 'blahblah_subtitle_add': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        addSubtitlePhrase(project, {
+          entityId: args.entityId,
+          startTime: numberOr(args.startTime, undefined, 'startTime'),
+          endTime: numberOr(args.endTime, undefined, 'endTime'),
+          text: args.text,
+          language: args.language,
+          emphasis: args.emphasis,
+        })
+      );
+    }
+    case 'blahblah_subtitle_clear': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        clearSubtitles(project, { entityId: args.entityId })
+      );
+    }
+    case 'blahblah_subtitle_snap': {
+      const dir = requireDir(args);
+      const rel = checkMediaPath(args.file);
+      const mediaPath = path.join(dir, rel);
+      assertAllowedPath(dir, mediaPath, 'mediaPath');
+      const { project } = await loadProject(dir);
+      const current = listSubtitles(project, { entityId: args.entityId });
+      const snapped = await snapSubtitlesToAudio(mediaPath, current.phrases, {
+        windowSeconds: numberOr(args.windowSeconds, 0.25, 'windowSeconds'),
+        voiceOnly: args.voiceOnly !== false,
+      });
+      return await updateProject(dir, (p) =>
+        setSubtitles(p, { entityId: args.entityId, phrases: snapped, mode: 'replace' })
+      );
     }
     default: {
       const err = new Error(`Unknown tool: ${name}`);

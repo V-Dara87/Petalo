@@ -6,11 +6,14 @@ import { createPhrase } from './subtitleTrack.js';
 import { joinPath, removeFileIfExists, statFile } from '../services/tauriFsAdapter.js';
 import { loadAsrSettings } from '../services/asrSettings.js';
 import { runQwenAsr } from '../services/qwenAsrRunner.js';
+import { runGeminiAsr } from '../services/geminiAsrRunner.js';
 import {
+  ASR_ENGINE_GEMINI,
   ASR_ENGINE_QWEN3,
   QWEN3_ALIGNER_PACKAGE_ID,
   getEngineLabel,
   getModelEngine,
+  isGeminiModelId,
   isLanguageSupportedByEngine,
 } from './asrEngines.js';
 import {
@@ -218,6 +221,178 @@ async function transcribeWithQwen({ wavPath, modelPath, alignerPath, language, o
     .sort((a, b) => a.startTime - b.startTime);
 }
 
+const GEMINI_MAX_CHUNK_SECONDS = 30;
+
+/** Parses `Duration: HH:MM:SS.xx` from ffmpeg stderr into seconds. */
+function parseFfmpegDuration(log) {
+  const match = String(log ?? '').match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!match) return 0;
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+}
+
+/**
+ * Extracts the clip window as a lightweight 16 kHz mono MP3 for Gemini API upload.
+ */
+async function extractAudioMp3({ filePath, entity, tempMp3Path, onProgress }) {
+  const ffmpegArgs = ['-y', '-hide_banner', '-nostats'];
+
+  const sourceOffset = Number(entity?.sourceOffset) || 0;
+  const clipDuration = Number(entity?.duration);
+  if (sourceOffset > 0) {
+    ffmpegArgs.push('-ss', String(sourceOffset));
+  }
+  if (Number.isFinite(clipDuration) && clipDuration > 0) {
+    ffmpegArgs.push('-t', String(clipDuration));
+  }
+
+  ffmpegArgs.push(
+    '-i',
+    filePath,
+    '-vn',
+    '-ac',
+    '1',
+    '-ar',
+    '16000',
+    '-b:a',
+    '48k',
+    '-f',
+    'mp3',
+    tempMp3Path
+  );
+
+  return runFfmpeg(ffmpegArgs, {
+    onProgress: (p) => {
+      if (typeof onProgress === 'function') {
+        onProgress({ phase: 'extracting', line: p.line });
+      }
+    },
+  });
+}
+
+/**
+ * Transcribes (and optionally translates) audio via the Gemini API.
+ * Long clips are split at silences into <=90s chunks so timestamps stay tight
+ * and the UI gets per-chunk progress updates.
+ */
+async function transcribeWithGemini({
+  filePath,
+  entity,
+  modelId,
+  language,
+  targetLanguage,
+  granularity = 'phrase',
+  apiKey,
+  onProgress,
+}) {
+  const resolvedKey = String(apiKey ?? loadAsrSettings().geminiApiKey ?? '').trim();
+  if (!resolvedKey) {
+    const err = new Error(
+      'Gemini API key is not set. Add your API key in Settings → Speech Recognition.'
+    );
+    err.code = 'GEMINI_API_KEY_MISSING';
+    throw err;
+  }
+
+  const { tempDir } = await import('@tauri-apps/api/path');
+  const osTemp = await tempDir();
+  const sessionNonce = `sub_gemini_${crypto.randomUUID()}`;
+  const tempMp3Path = joinPath(osTemp, `${sessionNonce}.mp3`);
+
+  try {
+    if (typeof onProgress === 'function') {
+      onProgress({ phase: 'extracting', percent: 0 });
+    }
+
+    const extractLog = await extractAudioMp3({ filePath, entity, tempMp3Path, onProgress });
+    let duration = Number(entity?.duration) || 0;
+    if (!(duration > 0)) {
+      duration = parseFfmpegDuration(extractLog);
+    }
+
+    let chunks;
+    if (duration > GEMINI_MAX_CHUNK_SECONDS) {
+      if (typeof onProgress === 'function') {
+        onProgress({ phase: 'analyzing', percent: 0 });
+      }
+      let silences = [];
+      try {
+        silences = await detectSilences(tempMp3Path);
+      } catch (err) {
+        console.warn('[subtitleAutoGenerate] Silence detection failed for Gemini, using fixed chunks:', err);
+      }
+      chunks = planSpeechChunks({
+        duration,
+        silences,
+        maxChunkSeconds: GEMINI_MAX_CHUNK_SECONDS,
+      });
+      if (chunks.length === 0) {
+        for (let start = 0; start < duration; start += GEMINI_MAX_CHUNK_SECONDS) {
+          chunks.push({ start, end: Math.min(duration, start + GEMINI_MAX_CHUNK_SECONDS) });
+        }
+      }
+    } else {
+      chunks = [{ start: 0, end: duration > 0 ? duration : Infinity }];
+    }
+
+    const allSegments = [];
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      if (typeof onProgress === 'function') {
+        onProgress({
+          phase: 'transcribing',
+          chunkIndex: i + 1,
+          chunkTotal: chunks.length,
+          percent: Math.round((i / chunks.length) * 100),
+        });
+      }
+
+      const chunkDuration = Number.isFinite(chunk.end) ? Math.max(0.1, chunk.end - chunk.start) : Infinity;
+      let chunkPath = tempMp3Path;
+      let cleanupChunk = false;
+
+      if (chunks.length > 1) {
+        chunkPath = joinPath(osTemp, `${sessionNonce}_chunk_${i}.mp3`);
+        cleanupChunk = true;
+        await runFfmpeg([
+          '-y',
+          '-hide_banner',
+          '-nostats',
+          '-ss',
+          String(chunk.start),
+          '-t',
+          String(chunkDuration),
+          '-i',
+          tempMp3Path,
+          '-c',
+          'copy',
+          chunkPath,
+        ]);
+      }
+
+      try {
+        const segments = await runGeminiAsr(chunkPath, {
+          apiKey: resolvedKey,
+          model: modelId,
+          language,
+          targetLanguage,
+          granularity,
+          chunkStart: chunk.start,
+          maxDuration: chunkDuration,
+        });
+        allSegments.push(...segments);
+      } finally {
+        if (cleanupChunk) {
+          await removeFileIfExists(chunkPath);
+        }
+      }
+    }
+
+    return allSegments.sort((a, b) => a.startTime - b.startTime);
+  } finally {
+    await removeFileIfExists(tempMp3Path);
+  }
+}
+
 /**
  * Automatically generates subtitles from an audio/video entity.
  *
@@ -246,7 +421,10 @@ export async function generateSubtitlesFromEntity({
   sourcePath: directPath,
   mediaAssets = [],
   language = 'auto',
+  targetLanguage = '',
+  granularity = 'phrase',
   modelId = 'whisper-small',
+  apiKey,
   withWordTimings = false,
   onProgress,
 }) {
@@ -257,9 +435,51 @@ export async function generateSubtitlesFromEntity({
     );
   }
 
+  if (isGeminiModelId(modelId)) {
+    const segments = await transcribeWithGemini({
+      filePath,
+      entity,
+      modelId,
+      language,
+      targetLanguage,
+      granularity,
+      apiKey,
+      onProgress,
+    });
+    return segments.map((segment) =>
+      createPhrase({
+        startTime: segment.startTime,
+        endTime: segment.endTime,
+        text: segment.text,
+        mode: 'set',
+      })
+    );
+  }
+
   const modelPackage = await getPackageById(modelId);
   const engine = getModelEngine(modelPackage);
   const engineLabel = getEngineLabel(engine);
+
+  if (engine === ASR_ENGINE_GEMINI) {
+    const segments = await transcribeWithGemini({
+      filePath,
+      entity,
+      modelId,
+      language,
+      targetLanguage,
+      granularity,
+      apiKey,
+      onProgress,
+    });
+    return segments.map((segment) =>
+      createPhrase({
+        startTime: segment.startTime,
+        endTime: segment.endTime,
+        text: segment.text,
+        mode: 'set',
+      })
+    );
+  }
 
   if (!isLanguageSupportedByEngine(engine, language)) {
     const err = new Error(

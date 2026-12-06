@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { RotateCcw, RefreshCw, Loader2, CheckCircle2, AlertCircle, Cpu } from 'lucide-react';
-import { ASR_DEFAULTS } from '../../../services/asrSettings';
+import { RotateCcw, RefreshCw, Loader2, CheckCircle2, AlertCircle, Cpu, Eye, EyeOff, Sparkles } from 'lucide-react';
+import { ASR_DEFAULTS, GEMINI_ASR_MODELS } from '../../../services/asrSettings';
+import { testGeminiConnection } from '../../../services/geminiAsrRunner';
 import {
   checkQwenAsrSetup,
   QWEN3_ALIGNER_MODEL_REPO,
@@ -35,8 +36,12 @@ function StatusRow({ ok, label, detail }) {
  * Whisper needs no interpreter — it ships as a sidecar.
  */
 export function SpeechRecognitionTab({ settings, onChange }) {
-  const current = settings || ASR_DEFAULTS;
+  const current = { ...ASR_DEFAULTS, ...(settings || {}) };
   const [draft, setDraft] = useState(current.pythonPath);
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState(current.geminiApiKey);
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [geminiTestStatus, setGeminiTestStatus] = useState(null);
+  const [geminiTesting, setGeminiTesting] = useState(false);
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
   const desktop = isTauri();
@@ -85,10 +90,113 @@ export function SpeechRecognitionTab({ settings, onChange }) {
     await runCheck(pythonPath);
   };
 
-  const isDefault = current.pythonPath === ASR_DEFAULTS.pythonPath;
+  const commitGeminiKey = () => {
+    const next = geminiKeyDraft.trim();
+    if (next !== geminiKeyDraft) setGeminiKeyDraft(next);
+    if (next !== current.geminiApiKey) onChange?.({ ...current, geminiApiKey: next });
+    return next;
+  };
+
+  const handleTestGemini = async () => {
+    const apiKey = commitGeminiKey();
+    setGeminiTesting(true);
+    setGeminiTestStatus(null);
+    const result = await testGeminiConnection({ apiKey, model: current.geminiModel });
+    setGeminiTestStatus(result);
+    setGeminiTesting(false);
+  };
+
+  const isDefault =
+    current.pythonPath === ASR_DEFAULTS.pythonPath &&
+    current.geminiApiKey === ASR_DEFAULTS.geminiApiKey &&
+    current.geminiModel === ASR_DEFAULTS.geminiModel;
 
   return (
     <div className="modal-body settings-body">
+      <div className="form-field-group">
+        <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Sparkles size={13} style={{ color: '#38bdf8' }} />
+          Gemini Cloud API (Recommended for Khmer)
+        </label>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <input
+            type={showGeminiKey ? 'text' : 'password'}
+            className="modal-text-input"
+            style={{ flex: 1 }}
+            value={geminiKeyDraft}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="AIza..."
+            onChange={(e) => {
+              setGeminiKeyDraft(e.target.value);
+              setGeminiTestStatus(null);
+            }}
+            onBlur={commitGeminiKey}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleTestGemini();
+            }}
+          />
+          <button
+            type="button"
+            className="btn-secondary btn-xs"
+            title={showGeminiKey ? 'Hide API key' : 'Show API key'}
+            onClick={() => setShowGeminiKey((v) => !v)}
+          >
+            {showGeminiKey ? <EyeOff size={12} /> : <Eye size={12} />}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-xs"
+            disabled={geminiTesting || !geminiKeyDraft.trim()}
+            onClick={handleTestGemini}
+          >
+            {geminiTesting ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+            Test
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+          <span style={{ fontSize: 11, color: 'var(--unity-text-dim, #94a3b8)' }}>Default model:</span>
+          <select
+            className="inspector-select"
+            style={{ fontSize: 11, padding: '3px 8px', flex: 1 }}
+            value={current.geminiModel}
+            onChange={(e) => onChange?.({ ...current, geminiModel: e.target.value })}
+          >
+            {GEMINI_ASR_MODELS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {geminiTestStatus && (
+          <p
+            className="hint-text-sm"
+            style={{
+              margin: '6px 0 0',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              color: geminiTestStatus.ok ? '#34d399' : '#f59e0b',
+            }}
+          >
+            {geminiTestStatus.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+            <span>
+              {geminiTestStatus.ok
+                ? `Connected (${geminiTestStatus.model})`
+                : geminiTestStatus.error}
+            </span>
+          </p>
+        )}
+
+        <p className="hint-text-sm">
+          Stored locally on this device. Used when you select a Gemini model in Auto-generate subtitles for
+          high-accuracy Khmer transcription and direct translation without downloading local models.
+        </p>
+      </div>
+
       <div className="form-field-group">
         <label className="form-label">Qwen3-ASR Python interpreter</label>
         <div style={{ display: 'flex', gap: 6 }}>
@@ -223,10 +331,16 @@ export function SpeechRecognitionTab({ settings, onChange }) {
       <button
         type="button"
         className="btn-secondary btn-xs"
-        disabled={isDefault && draft === ASR_DEFAULTS.pythonPath}
+        disabled={
+          isDefault &&
+          draft === ASR_DEFAULTS.pythonPath &&
+          geminiKeyDraft === ASR_DEFAULTS.geminiApiKey
+        }
         onClick={() => {
           setDraft(ASR_DEFAULTS.pythonPath);
-          onChange?.({ ...current, pythonPath: ASR_DEFAULTS.pythonPath });
+          setGeminiKeyDraft(ASR_DEFAULTS.geminiApiKey);
+          setGeminiTestStatus(null);
+          onChange?.({ ...ASR_DEFAULTS });
           runCheck(ASR_DEFAULTS.pythonPath);
         }}
       >

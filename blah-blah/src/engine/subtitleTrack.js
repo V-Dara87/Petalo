@@ -282,3 +282,28 @@ export function getPhraseContextAt(component, t) {
     next: activeIndex < sorted.length - 1 ? sorted[activeIndex + 1] : null,
   };
 }
+
+/**
+ * Shifts every phrase in a SubtitleTrack component by `deltaSeconds`, clamping
+ * `startTime` to >= 0 and preserving each phrase's duration.
+ */
+export function shiftPhrases(component, deltaSeconds) {
+  const delta = Number(deltaSeconds) || 0;
+  if (!delta) return component;
+
+  const phrases = (component?.phrases || []).map((phrase) => {
+    const dur = Math.max(0.05, (Number(phrase.endTime) || 0) - (Number(phrase.startTime) || 0));
+    const startTime = Math.max(0, Number(((Number(phrase.startTime) || 0) + delta).toFixed(3)));
+    const endTime = Number((startTime + dur).toFixed(3));
+    return {
+      ...phrase,
+      startTime,
+      endTime,
+    };
+  });
+
+  return {
+    ...component,
+    phrases,
+  };
+}

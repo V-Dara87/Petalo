@@ -8,6 +8,7 @@ import { PrefabModeBar } from '../components/Timeline/PrefabModeBar';
 import { Dopesheet } from '../components/Dopesheet/Dopesheet';
 import { CurveEditorTab } from '../components/shared/CurveEditor';
 import { SilenceRemoverPanel } from '../components/silence-remover/SilenceRemoverPanel';
+import { SubtitlesPanel } from '../components/subtitles/SubtitlesPanel';
 import { MixerPanel } from '../components/mixer/MixerPanel';
 import { ConsolePanel } from '../components/shared/ConsolePanel';
 import { PackageManagerPanel } from '../components/modals/PackageManagerModal';
@@ -584,6 +585,43 @@ export const SilenceRemoverDockPanel = memo(function SilenceRemoverDockPanel({ a
       onApplyCutSilence={shown.onApplyCutSilence}
       onUpdatePreviewCuts={shown.onUpdatePreviewCuts}
       isVisible={isVisible}
+    />
+  );
+});
+
+export const SubtitlesDockPanel = memo(function SubtitlesDockPanel({ api } = {}) {
+  const isVisible = useDockPanelVisible(api);
+  const entities = useEditorSelector((s) => s.entities);
+  const selectedEntityId = useEditorSelector((s) => s.selectedEntityId);
+  const mediaAssets = useEditorSelector((s) => s.mediaAssets);
+  const { setSelectedEntityId, handleUpdateEntity, onOpenPackageManager } = useEditorActions();
+  const currentTime = useThrottledCurrentTime();
+  const store = usePlaybackStore();
+
+  const live = {
+    entities,
+    selectedEntityId,
+    mediaAssets,
+    currentTime,
+    onSelectEntity: setSelectedEntityId,
+    onUpdateEntity: handleUpdateEntity,
+    onSeek: (t) => store.seek(t),
+    onOpenPackageManager,
+  };
+  const shownPropsRef = useRef(live);
+  if (isVisible) shownPropsRef.current = live;
+  const shown = shownPropsRef.current;
+
+  return (
+    <SubtitlesPanel
+      entities={shown.entities}
+      selectedEntityId={shown.selectedEntityId}
+      mediaAssets={shown.mediaAssets}
+      currentTime={shown.currentTime}
+      onSelectEntity={shown.onSelectEntity}
+      onUpdateEntity={shown.onUpdateEntity}
+      onSeek={shown.onSeek}
+      onOpenPackageManager={shown.onOpenPackageManager}
     />
   );
 });

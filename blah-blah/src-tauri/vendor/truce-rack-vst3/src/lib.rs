@@ -33,27 +33,30 @@ use truce_rack_core::scanner::PluginScanner;
 use truce_rack_core::transport::TransportInfo;
 use truce_rack_core::wrapper::run_audio_block_with;
 
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, Event, Event_::EventTypes_, Event__type0,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, Event, Event_::EventTypes_,
+    Event__type0, IAttributeList, IAttributeList_, IAttributeList_iid, IAttributeListTrait,
     IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait,
     IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController,
     IEditControllerTrait, IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait,
-    IParameterChanges, NoteOffEvent, NoteOnEvent, ParameterInfo as Vst3ParameterInfo,
-    ParameterInfo_::ParameterFlags_, PolyPressureEvent, ProcessContext as Vst3ProcessContext,
-    ProcessContext_::StatesAndFlags_, ProcessData, ProcessModes_, ProcessSetup, String128,
-    SymbolicSampleSizes_, ViewType,
+    IMessage, IMessage_iid, IMessageTrait, IParameterChanges, MediaTypes_, NoteOffEvent,
+    NoteOnEvent, ParameterInfo as Vst3ParameterInfo, ParameterInfo_::ParameterFlags_,
+    PolyPressureEvent, ProcessContext as Vst3ProcessContext, ProcessContext_::StatesAndFlags_,
+    ProcessData, ProcessModes_, ProcessSetup, String128, SymbolicSampleSizes_, TChar, ViewType,
 };
 use vst3::Steinberg::{
-    FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait,
-    IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactory3,
-    IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfo2_,
-    PClassInfoW, PClassInfoW_, PClassInfo_, TUID, ViewRect, kNoInterface, kNotImplemented,
-    kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk,
-    kResultTrue,
+    FIDString, FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView,
+    IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait,
+    IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo_,
+    PClassInfo2, PClassInfo2_, PClassInfoW, PClassInfoW_, TUID, ViewRect, int64, kNoInterface,
+    kNotImplemented, kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID,
+    kResultFalse, kResultOk, kResultTrue, tresult, uint32,
 };
 use vst3::{Class, ComPtr, ComWrapper};
 
@@ -317,7 +320,10 @@ fn empty_pclass_info_w() -> PClassInfoW {
 }
 
 fn char16_array_to_string(array: &[u16]) -> String {
-    let len = array.iter().position(|&unit| unit == 0).unwrap_or(array.len());
+    let len = array
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(array.len());
     String::from_utf16_lossy(&array[..len])
 }
 
@@ -448,39 +454,45 @@ impl Class for HostApplication {
     type Interfaces = (IHostApplication,);
 }
 
+/// Writes the host name into a plugin-provided `String128`.
+fn write_host_name(name: *mut String128) -> i32 {
+    if name.is_null() {
+        return kResultFalse;
+    }
+    let buffer = unsafe { &mut *name };
+    buffer.fill(0);
+    for (slot, unit) in buffer.iter_mut().zip(HOST_NAME.encode_utf16()) {
+        *slot = unit;
+    }
+    kResultOk
+}
+
 impl IHostApplicationTrait for HostApplication {
     unsafe fn getName(&self, name: *mut String128) -> i32 {
-        if name.is_null() {
-            return kResultFalse;
-        }
-        let buffer = unsafe { &mut *name };
-        buffer.fill(0);
-        for (slot, unit) in buffer.iter_mut().zip(HOST_NAME.encode_utf16()) {
-            *slot = unit;
-        }
-        kResultOk
+        write_host_name(name)
     }
 
     unsafe fn createInstance(
         &self,
-        _cid: *mut TUID,
-        _iid: *mut TUID,
+        cid: *mut TUID,
+        iid: *mut TUID,
         obj: *mut *mut std::ffi::c_void,
     ) -> i32 {
-        if !obj.is_null() {
-            unsafe { *obj = ptr::null_mut() };
-        }
-        kNoInterface
+        create_host_object(cid, iid, obj)
     }
 }
 
 /// `IComponentHandler`. Plugins call this while the editor edits a parameter;
 /// the cached offline design has no live automation to forward to, but the
 /// handler must exist or some editors crash on the first knob move.
+///
+/// It also exposes `IHostApplication`: `IEditController::initialize` is given
+/// this object as the host context, and controllers that query the host
+/// application from that context (iZotope) fault on a NULL answer.
 struct HostComponentHandler;
 
 impl Class for HostComponentHandler {
-    type Interfaces = (IComponentHandler,);
+    type Interfaces = (IComponentHandler, IHostApplication);
 }
 
 impl IComponentHandlerTrait for HostComponentHandler {
@@ -499,6 +511,325 @@ impl IComponentHandlerTrait for HostComponentHandler {
     unsafe fn restartComponent(&self, _flags: i32) -> i32 {
         kResultOk
     }
+}
+
+impl IHostApplicationTrait for HostComponentHandler {
+    unsafe fn getName(&self, name: *mut String128) -> i32 {
+        write_host_name(name)
+    }
+
+    unsafe fn createInstance(
+        &self,
+        cid: *mut TUID,
+        iid: *mut TUID,
+        obj: *mut *mut std::ffi::c_void,
+    ) -> i32 {
+        create_host_object(cid, iid, obj)
+    }
+}
+
+/// `IAttributeList`. Backs the host `IMessage` object with the value types a
+/// plugin can exchange: int, float, UTF-16 string and binary blob.
+enum AttrValue {
+    Int(i64),
+    Float(f64),
+    String(Vec<u16>),
+    Binary(Arc<[u8]>),
+}
+
+/// Values stored in a host `IMessage`. Keyed by the plugin's attribute name.
+struct HostAttributeList {
+    values: Mutex<HashMap<String, AttrValue>>,
+    /// Binary buffers handed out by `getBinary`. The plugin keeps the raw
+    /// pointer until it is done with the message, not until the mutex lock is
+    /// released, so the buffers are retained for the list's lifetime.
+    returned_binary: Mutex<Vec<Arc<[u8]>>>,
+}
+
+impl HostAttributeList {
+    fn new() -> Self {
+        Self {
+            values: Mutex::new(HashMap::new()),
+            returned_binary: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Class for HostAttributeList {
+    type Interfaces = (IAttributeList,);
+}
+
+fn attr_key(id: IAttributeList_::AttrID) -> Option<String> {
+    if id.is_null() {
+        return None;
+    }
+    Some(unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned())
+}
+
+impl IAttributeListTrait for HostAttributeList {
+    unsafe fn setInt(&self, id: IAttributeList_::AttrID, value: int64) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        match self.values.lock() {
+            Ok(mut values) => {
+                values.insert(key, AttrValue::Int(value));
+                kResultOk
+            }
+            Err(_) => kResultFalse,
+        }
+    }
+
+    unsafe fn getInt(&self, id: IAttributeList_::AttrID, value: *mut int64) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        if value.is_null() {
+            return kResultFalse;
+        }
+        let read = self.values.lock().ok().and_then(|values| {
+            values.get(&key).and_then(|entry| match entry {
+                AttrValue::Int(number) => Some(*number),
+                _ => None,
+            })
+        });
+        match read {
+            Some(number) => {
+                unsafe { *value = number };
+                kResultOk
+            }
+            None => kResultFalse,
+        }
+    }
+
+    unsafe fn setFloat(&self, id: IAttributeList_::AttrID, value: f64) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        match self.values.lock() {
+            Ok(mut values) => {
+                values.insert(key, AttrValue::Float(value));
+                kResultOk
+            }
+            Err(_) => kResultFalse,
+        }
+    }
+
+    unsafe fn getFloat(&self, id: IAttributeList_::AttrID, value: *mut f64) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        if value.is_null() {
+            return kResultFalse;
+        }
+        let read = self.values.lock().ok().and_then(|values| {
+            values.get(&key).and_then(|entry| match entry {
+                AttrValue::Float(number) => Some(*number),
+                _ => None,
+            })
+        });
+        match read {
+            Some(number) => {
+                unsafe { *value = number };
+                kResultOk
+            }
+            None => kResultFalse,
+        }
+    }
+
+    unsafe fn setString(&self, id: IAttributeList_::AttrID, string: *const TChar) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        let mut units = Vec::new();
+        if !string.is_null() {
+            let mut cursor = string;
+            loop {
+                let unit = unsafe { *cursor };
+                if unit == 0 {
+                    break;
+                }
+                units.push(unit);
+                cursor = unsafe { cursor.add(1) };
+            }
+        }
+        match self.values.lock() {
+            Ok(mut values) => {
+                values.insert(key, AttrValue::String(units));
+                kResultOk
+            }
+            Err(_) => kResultFalse,
+        }
+    }
+
+    unsafe fn getString(
+        &self,
+        id: IAttributeList_::AttrID,
+        string: *mut TChar,
+        size_in_bytes: uint32,
+    ) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        if string.is_null() || size_in_bytes < 2 {
+            return kResultFalse;
+        }
+        let read = self.values.lock().ok().and_then(|values| {
+            values.get(&key).and_then(|entry| match entry {
+                AttrValue::String(units) => Some(units.clone()),
+                _ => None,
+            })
+        });
+        let Some(units) = read else {
+            return kResultFalse;
+        };
+        let capacity = usize::try_from(size_in_bytes / 2).unwrap_or(0);
+        if capacity == 0 {
+            return kResultFalse;
+        }
+        let count = units.len().min(capacity - 1);
+        for (index, unit) in units.iter().take(count).enumerate() {
+            unsafe { *string.add(index) = *unit };
+        }
+        unsafe { *string.add(count) = 0 };
+        kResultOk
+    }
+
+    unsafe fn setBinary(
+        &self,
+        id: IAttributeList_::AttrID,
+        data: *const c_void,
+        size_in_bytes: uint32,
+    ) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        let mut bytes = Vec::new();
+        let size = usize::try_from(size_in_bytes).unwrap_or(0);
+        if !data.is_null() && size > 0 {
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) });
+        }
+        match self.values.lock() {
+            Ok(mut values) => {
+                values.insert(key, AttrValue::Binary(bytes.into()));
+                kResultOk
+            }
+            Err(_) => kResultFalse,
+        }
+    }
+
+    unsafe fn getBinary(
+        &self,
+        id: IAttributeList_::AttrID,
+        data: *mut *const c_void,
+        size_in_bytes: *mut uint32,
+    ) -> tresult {
+        let Some(key) = attr_key(id) else {
+            return kResultFalse;
+        };
+        if data.is_null() || size_in_bytes.is_null() {
+            return kResultFalse;
+        }
+        let read = self.values.lock().ok().and_then(|values| {
+            values.get(&key).and_then(|entry| match entry {
+                AttrValue::Binary(bytes) => Some(Arc::clone(bytes)),
+                _ => None,
+            })
+        });
+        let Some(bytes) = read else {
+            return kResultFalse;
+        };
+        if let Ok(mut returned) = self.returned_binary.lock() {
+            returned.push(Arc::clone(&bytes));
+        }
+        unsafe {
+            *size_in_bytes = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            *data = bytes.as_ptr().cast();
+        }
+        kResultOk
+    }
+}
+
+/// `IMessage`. The component and controller talk through `IConnectionPoint`
+/// messages; a controller that asks the host for one (iZotope VEA does this
+/// during `initialize`) dereferences a NULL answer.
+struct HostMessage {
+    /// `FIDString` is a NUL-terminated C string, so the stored bytes keep the
+    /// terminator; VEA reads it with `strlen`/`strcmp` and runs off the end of
+    /// a bare byte vector.
+    id: Mutex<Option<CString>>,
+    attributes: ComPtr<IAttributeList>,
+}
+
+impl HostMessage {
+    fn new() -> Self {
+        let attributes = ComWrapper::new(HostAttributeList::new())
+            .to_com_ptr::<IAttributeList>()
+            .expect("HostAttributeList exposes IAttributeList");
+        Self {
+            id: Mutex::new(None),
+            attributes,
+        }
+    }
+}
+
+impl Class for HostMessage {
+    type Interfaces = (IMessage,);
+}
+
+impl IMessageTrait for HostMessage {
+    unsafe fn getMessageID(&self) -> FIDString {
+        match self.id.lock() {
+            Ok(id) => id.as_ref().map_or(ptr::null(), |id| id.as_ptr()),
+            Err(_) => ptr::null(),
+        }
+    }
+
+    unsafe fn setMessageID(&self, id: FIDString) {
+        let value = if id.is_null() {
+            None
+        } else {
+            Some(CString::new(unsafe { CStr::from_ptr(id) }.to_bytes()).unwrap_or_default())
+        };
+        if let Ok(mut slot) = self.id.lock() {
+            *slot = value;
+        }
+    }
+
+    unsafe fn getAttributes(&self) -> *mut IAttributeList {
+        // The caller owns the returned reference.
+        self.attributes.clone().into_raw()
+    }
+}
+
+/// `IHostApplication::createInstance`. Host effects only need the message and
+/// attribute-list classes the VST3 host contract defines.
+fn create_host_object(cid: *mut TUID, iid: *mut TUID, obj: *mut *mut c_void) -> i32 {
+    if obj.is_null() {
+        return kResultFalse;
+    }
+    unsafe { *obj = ptr::null_mut() };
+    if cid.is_null() {
+        return kNoInterface;
+    }
+    let class_id = unsafe { *cid };
+    if !iid.is_null() && unsafe { *iid } != class_id {
+        return kNoInterface;
+    }
+    if class_id == IMessage_iid {
+        if let Some(message) = ComWrapper::new(HostMessage::new()).to_com_ptr::<IMessage>() {
+            unsafe { *obj = message.into_raw().cast() };
+            return kResultOk;
+        }
+    }
+    if class_id == IAttributeList_iid {
+        if let Some(list) = ComWrapper::new(HostAttributeList::new()).to_com_ptr::<IAttributeList>()
+        {
+            unsafe { *obj = list.into_raw().cast() };
+            return kResultOk;
+        }
+    }
+    kNoInterface
 }
 
 /// `IPlugFrame`. A plugin asks for a new editor size here; the request is
@@ -728,6 +1059,10 @@ fn bundle_binary_path(bundle: &Path) -> PathBuf {
 #[cfg(not(target_os = "macos"))]
 struct LoadedModule {
     library: libloading::Library,
+    /// Windows only: `InitDll` ran, so `ExitDll` must run before the module
+    /// is unloaded.
+    #[cfg(target_os = "windows")]
+    entered: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -745,7 +1080,30 @@ impl LoadedModule {
                 path: bundle.to_path_buf(),
                 reason: format!("dlopen: {e}"),
             })?;
-        Ok(Self { library })
+
+        // VST3 on Windows: call `InitDll` after `LoadLibrary` and before
+        // `GetPluginFactory`. Bundles that set up COM/UI state there (iZotope)
+        // fault inside the factory or on the first real call when it is
+        // skipped. A bundle without the export is tolerated.
+        #[cfg(target_os = "windows")]
+        let entered = match unsafe { library.get::<unsafe extern "C" fn() -> bool>(b"InitDll\0") } {
+            Ok(init) => {
+                if !unsafe { init() } {
+                    return Err(Error::LoadFailed {
+                        path: bundle.to_path_buf(),
+                        reason: "InitDll returned false".into(),
+                    });
+                }
+                true
+            }
+            Err(_) => false,
+        };
+
+        Ok(Self {
+            library,
+            #[cfg(target_os = "windows")]
+            entered,
+        })
     }
 
     fn factory(&self) -> Result<ComPtr<IPluginFactory>> {
@@ -815,6 +1173,26 @@ impl LoadedModule {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+impl Drop for LoadedModule {
+    fn drop(&mut self) {
+        // Windows: `ExitDll` is the symmetric partner to `InitDll` and must
+        // run while the module is still mapped — `library` is released after
+        // this Drop body.
+        #[cfg(target_os = "windows")]
+        if self.entered {
+            if let Ok(exit) = unsafe {
+                self.library
+                    .get::<unsafe extern "C" fn() -> bool>(b"ExitDll\0")
+            } {
+                unsafe {
+                    exit();
+                }
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl Drop for LoadedModule {
     fn drop(&mut self) {
@@ -845,8 +1223,6 @@ pub struct Vst3Plugin {
     layouts: Vec<BusLayout>,
     active_layout: Option<BusLayout>,
 
-    // Hold the module open for the lifetime of the instance.
-    _module: LoadedModule,
     component: ComPtr<IComponent>,
     processor: ComPtr<IAudioProcessor>,
     controller: ComPtr<IEditController>,
@@ -868,6 +1244,9 @@ pub struct Vst3Plugin {
     /// Host objects the plugin holds references to. These must outlive the
     /// component and controller, so they are declared last and released last.
     host: HostObjects,
+    /// Hold the module open for the lifetime of the instance. Declared after
+    /// the COM pointers and the host objects so it is unloaded last.
+    _module: LoadedModule,
 }
 
 impl Vst3Plugin {
@@ -898,7 +1277,8 @@ impl Vst3Plugin {
         // A NULL context works for simple plugins, but anything that stores or
         // queries the host crashes on the first real use. Hand it the host
         // application like every VST3 host does.
-        if unsafe { component.initialize(host.application.as_ptr().cast::<FUnknown>()) } != kResultOk
+        if unsafe { component.initialize(host.application.as_ptr().cast::<FUnknown>()) }
+            != kResultOk
         {
             return Err(Error::LoadFailed {
                 path: info.path.clone(),
@@ -926,7 +1306,12 @@ impl Vst3Plugin {
                     path: info.path.clone(),
                     reason: "factory.createInstance(IEditController) returned NULL".into(),
                 })?;
-            if unsafe { ctrl_ptr.initialize(host.application.as_ptr().cast::<FUnknown>()) }
+            // VST3 gives `IEditController::initialize` a host *context*, and
+            // the reference host passes the component handler. Controllers
+            // that cast the context to `IComponentHandler` (iZotope VEA) fault
+            // when they are handed the `IHostApplication` instead. Our handler
+            // also exposes `IHostApplication` for the other direction.
+            if unsafe { ctrl_ptr.initialize(host.component_handler.as_ptr().cast::<FUnknown>()) }
                 != kResultOk
             {
                 return Err(Error::LoadFailed {
@@ -990,7 +1375,6 @@ impl Vst3Plugin {
             info,
             layouts: vec![BusLayout::stereo()],
             active_layout: None,
-            _module: module,
             component,
             processor,
             controller,
@@ -1002,6 +1386,7 @@ impl Vst3Plugin {
             view: None,
             editor_open: false,
             host,
+            _module: module,
         })
     }
 
@@ -1237,6 +1622,23 @@ impl PluginCore for Vst3Plugin {
                 .setBusArrangements(&raw mut input_arr, 1, &raw mut output_arr, 1)
         };
 
+        // VST3 requires active buses before `IComponent::setActive`. Most
+        // plugins default their buses to active, but some (iZotope VEA) reject
+        // `setProcessing(true)` when the host never activated them.
+        for dir in [
+            BusDirections_::kInput as i32,
+            BusDirections_::kOutput as i32,
+        ] {
+            let count =
+                unsafe { self.component.getBusCount(MediaTypes_::kAudio as i32, dir) }.max(0);
+            for index in 0..count {
+                let _ = unsafe {
+                    self.component
+                        .activateBus(MediaTypes_::kAudio as i32, dir, index, 1)
+                };
+            }
+        }
+
         let mut setup = ProcessSetup {
             #[allow(clippy::cast_possible_wrap)]
             processMode: ProcessModes_::kOffline as i32,
@@ -1253,10 +1655,14 @@ impl PluginCore for Vst3Plugin {
         if unsafe { self.component.setActive(1) } != kResultOk {
             return Err(Error::Other("IComponent::setActive(true) failed".into()));
         }
-        if unsafe { self.processor.setProcessing(1) } != kResultOk {
-            return Err(Error::Other(
-                "IAudioProcessor::setProcessing(true) failed".into(),
-            ));
+        let processing_status = unsafe { self.processor.setProcessing(1) };
+        // `E_NOTIMPL` is a "nothing to prepare" answer some plugins (iZotope
+        // VEA) give even though they process normally; the SDK host treats it
+        // as success too.
+        if processing_status != kResultOk && processing_status != kNotImplemented {
+            return Err(Error::Other(format!(
+                "IAudioProcessor::setProcessing(true) failed ({processing_status})"
+            )));
         }
         self.processing = true;
         self.active_layout = Some(layout);

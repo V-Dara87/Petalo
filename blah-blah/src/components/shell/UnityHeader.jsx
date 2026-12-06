@@ -1,3 +1,4 @@
+import petaloLogo from '../../assets/petalo-logo.svg';
 import { 
   Play, 
   Pause, 
@@ -143,10 +144,10 @@ export function UnityHeader({
           onClick={onGoToHub}
           title="Back to Project Hub"
         >
-          <div className="unity-icon-box">
-            <Layers size={16} />
+          <div className="unity-icon-box" style={{ padding: 0, overflow: 'hidden', background: 'transparent' }}>
+            <img src={petaloLogo} alt="" width={22} height={22} style={{ display: 'block', borderRadius: 5 }} />
           </div>
-          <span className="unity-app-title">blahblah</span>
+          <span className="unity-app-title">Petalo</span>
           <span className="unity-version-tag">2026.1</span>
         </button>
  

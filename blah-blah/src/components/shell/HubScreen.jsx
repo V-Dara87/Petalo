@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import petaloLogo from '../../assets/petalo-logo.svg';
 import {
-  Layers,
   FolderPlus,
   FolderOpen,
   FolderInput,
@@ -306,11 +306,11 @@ export function HubScreen({ onNewProject, onOpenProjectFolder, onOpenRecentProje
     <div className="hub-screen">
       <div className="hub-container">
         <header className="hub-brand">
-          <div className="hub-logo" aria-hidden="true">
-            <Layers size={20} />
+          <div className="hub-logo" aria-hidden="true" style={{ padding: 0, overflow: 'hidden', background: 'transparent' }}>
+            <img src={petaloLogo} alt="" width={36} height={36} style={{ display: 'block', borderRadius: 8 }} />
           </div>
           <div>
-            <h1 className="hub-title">blahblah</h1>
+            <h1 className="hub-title">Petalo</h1>
             <p className="hub-subtitle">Open a project or start a new one.</p>
           </div>
         </header>

@@ -12,6 +12,7 @@ import {
   MixerDockPanel,
   ConsoleDockPanel,
   PackageManagerDockPanel,
+  SubtitlesDockPanel,
 } from './panels';
 import { useEditorActions } from './EditorContext';
 import { ScriptEditorDockPanel } from './ScriptEditorDockPanel';
@@ -26,6 +27,7 @@ import './dockview-unity-theme.css';
 const LAYOUT_STORAGE_KEY = 'blahblah-dock-layout-v2';
 const LEGACY_STORAGE_KEY = 'blahblah-dock-layout-v1';
 const NOTES_TAB_FLAG_KEY = 'blahblah-notes-tab-added';
+const SUBTITLES_TAB_FLAG_KEY = 'blahblah-subtitles-tab-added';
 
 // Empty fallback panel so unknown/removed panels from old saved layouts
 // never cause dockview-react to crash with undefined component.
@@ -43,6 +45,7 @@ const DOCK_COMPONENTS = {
   console: ConsoleDockPanel,
   packageManager: PackageManagerDockPanel,
   notes: NotesDockPanel,
+  subtitles: SubtitlesDockPanel,
   scriptEditor: ScriptEditorDockPanel,
   // Fallbacks for removed tabs from previous builds
   clips: FallbackPanel,
@@ -139,6 +142,13 @@ function buildDefaultLayout(api) {
     id: 'notes',
     component: 'notes',
     title: 'Notes',
+    position: { direction: 'within', referencePanel: dopesheetPanel },
+  });
+
+  api.addPanel({
+    id: 'subtitles',
+    component: 'subtitles',
+    title: 'Subtitles',
     position: { direction: 'within', referencePanel: dopesheetPanel },
   });
 }
@@ -305,6 +315,16 @@ export const DockLayout = memo(function DockLayout() {
           position: ref ? { direction: 'within', referencePanel: ref } : undefined,
         });
         localStorage.setItem(NOTES_TAB_FLAG_KEY, '1');
+      }
+      if (!api.getPanel('subtitles') && !localStorage.getItem(SUBTITLES_TAB_FLAG_KEY)) {
+        const ref = api.getPanel('dopesheet') || api.getPanel('timeline');
+        api.addPanel({
+          id: 'subtitles',
+          component: 'subtitles',
+          title: 'Subtitles',
+          position: ref ? { direction: 'within', referencePanel: ref } : undefined,
+        });
+        localStorage.setItem(SUBTITLES_TAB_FLAG_KEY, '1');
       }
     } catch {
       // Ignore storage / dockview failures

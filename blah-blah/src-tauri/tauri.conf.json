@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "blahblah",
+  "productName": "Petalo",
   "version": "0.1.0",
-  "identifier": "com.blahblah.app",
+  "identifier": "com.petalo.app",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "blahblah",
+        "title": "Petalo",
         "width": 1400,
         "height": 900,
         "minWidth": 640,
