@@ -19,6 +19,10 @@
     "test:automation": "node packages/blahblah-core/tests/core.test.mjs && node packages/blahblah-cli/tests/cli.test.mjs && node packages/blahblah-mcp/tests/mcp.test.mjs",
     "test:timeline": "node tests/run-timeline-layout-tests.mjs",
     "bench:index": "node tests/bench-active-index.mjs",
+    "bench": "node perf/bench/timeline.bench.mjs",
+    "perf:e2e": "node perf/e2e/perf.mjs",
+    "e2e": "node --test perf/e2e/timeline.e2e.mjs",
+    "trace": "node perf/tools/analyze-trace.mjs",
     "preview": "vite preview",
     "sidecars": "node scripts/download-sidecars.mjs",
     "tauri": "tauri",
@@ -48,11 +52,13 @@
     "typescript": "^5.9.3"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@tauri-apps/cli": "^2.11.4",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "@vitejs/plugin-react": "^6.1.0",
     "oxlint": "^1.79.0",
+    "playwright-core": "^1.66.0",
     "vite": "^8.2.2"
   }
 }

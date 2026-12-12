@@ -26,3 +26,6 @@ dist-ssr
 .cache/
 *.peaks
 *.download.tmp
+# Perf tools (perf/README.md): run output and generated fixture projects
+perf/results/
+perf/.tmp/

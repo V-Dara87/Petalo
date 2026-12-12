@@ -22,6 +22,7 @@ import { setSilencePreview } from './hooks/silencePreview';
 import { usePrefabEditing } from './hooks/usePrefabEditing';
 import { useOsFileDrop } from './hooks/useOsFileDrop';
 import { useMenuBarConfig } from './hooks/useMenuBarConfig';
+import { registerDevTestHook } from './utils/devTestHooks';
 import { useEditorPlaybackHandlers } from './hooks/useEditorPlaybackHandlers';
 import { MenuBar } from './components/shell/MenuBar';
 import { ProjectJsonModal } from './components/modals/ProjectJsonModal';
@@ -826,6 +827,10 @@ export function App() {
   useLayoutEffect(() => {
     editorStore.setState(editorData);
   }, [editorStore, editorData]);
+  // Dev builds only: lets the E2E tools (perf/e2e) read editor state.
+  useEffect(() => registerDevTestHook('editor', {
+    getState: () => editorStore.getState(),
+  }), [editorStore]);
 
   if (screen === 'hub') {
     return (

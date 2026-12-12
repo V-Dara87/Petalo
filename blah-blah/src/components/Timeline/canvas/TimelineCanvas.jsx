@@ -27,6 +27,7 @@ import {
   buildMediaDurationsFromAssets,
 } from '../../../engine/renderPipeline';
 import { setTimelineDragging } from '../../../utils/dragState';
+import { registerDevTestHook } from '../../../utils/devTestHooks';
 import {
   setDragPreview,
   clearDragPreview,
@@ -381,6 +382,12 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   // live).
   const lassoRef = useRef(null);
   const [lassoVersion, setLassoVersion] = useState(0);
+  // Live lasso selection (base selection ∪ clips inside the box), or null when
+  // no lasso is running. Drawn in place of selectedIds while it is set, and
+  // written to the editor's selection state only ONCE, on release: selection is
+  // app-wide state, and writing it on every pointer move re-rendered the
+  // Inspector and every other selection consumer once per mouse event.
+  const lassoSelectionRef = useRef(null);
 
   // In-progress pickwhip (drag-to-parent) link, or null (plan step 6). Same
   // ref+version pattern as lasso: the pointer moves every frame while a
@@ -621,7 +628,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       theme: themeRef.current,
       view: { scrollLeft: scrollEl.scrollLeft, scrollTop: scrollEl.scrollTop, width, height },
       state: {
-        selectedIds: latestRef.current.selectedIds,
+        selectedIds: lassoSelectionRef.current ?? latestRef.current.selectedIds,
         exportRange: range,
         // hoverRef, not hoverVersion: the ref always holds the latest answer,
         // while the version state only exists to trigger this callback's
@@ -744,6 +751,73 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     };
   }, [scrollRef, schedule]);
  
+  // Dev builds only: read-only geometry helpers for the E2E tools (perf/e2e),
+  // so a test can find a clip on screen instead of guessing from pixels.
+  useEffect(() => {
+    /** Content-space -> client coordinates, or null when off screen. */
+    const toClient = (x, y) => {
+      const canvas = canvasRef.current;
+      const scrollEl = scrollRef?.current;
+      if (!canvas || !scrollEl) return null;
+      const rect = canvas.getBoundingClientRect();
+      const cx = rect.left + x - scrollEl.scrollLeft;
+      const cy = rect.top + y - scrollEl.scrollTop;
+      if (cx < rect.left || cx > rect.right || cy < rect.top || cy > rect.bottom) return null;
+      return { x: cx, y: cy };
+    };
+    const visibleItems = () => {
+      const currentScene = latestRef.current.scene;
+      const scrollEl = scrollRef?.current;
+      if (!currentScene || !scrollEl) return [];
+      const top = scrollEl.scrollTop;
+      const bottom = top + scrollEl.clientHeight;
+      return currentScene
+        .itemsInRange(currentScene.xToTime(scrollEl.scrollLeft), currentScene.xToTime(scrollEl.scrollLeft + scrollEl.clientWidth))
+        .filter((item) => item.y >= top && item.y + item.height <= bottom);
+    };
+    return registerDevTestHook('timeline', {
+      getView: () => {
+        const scrollEl = scrollRef?.current;
+        return {
+          pixelsPerSecond: latestRef.current.pixelsPerSecond,
+          scrollLeft: scrollEl?.scrollLeft ?? 0,
+          scrollTop: scrollEl?.scrollTop ?? 0,
+          width: scrollEl?.clientWidth ?? 0,
+          height: scrollEl?.clientHeight ?? 0,
+        };
+      },
+      getSelectedIds: () => [...(latestRef.current.selectedIds || [])],
+      getClip: (id) => latestRef.current.clips.find((c) => c.id === id) || null,
+      /** A fully visible, unlocked ordinary clip at least `minWidth` px wide: { id, x, y } (client point on its body). */
+      findVisibleClip: ({ minWidth = 80 } = {}) => {
+        for (const item of visibleItems()) {
+          if (item.kind !== 'clip' || item.isLocked || item.width < minWidth || item.subtitlePhrases) continue;
+          // Middle of the card, away from the trim zones and the pickwhip corner.
+          const point = toClient(item.x + item.width / 2, item.y + item.height * 0.6);
+          if (point) return { id: item.id, ...point };
+        }
+        return null;
+      },
+      /** A client point over bare lane space (no clip), or null. */
+      findEmptyLanePoint: () => {
+        const currentScene = latestRef.current.scene;
+        const scrollEl = scrollRef?.current;
+        if (!currentScene || !scrollEl) return null;
+        for (const row of currentScene.rows) {
+          for (let fx = 0.05; fx < 1; fx += 0.05) {
+            const x = scrollEl.scrollLeft + scrollEl.clientWidth * fx;
+            const y = row.y + row.height / 2;
+            if (currentScene.hitTest(x, y)?.type !== 'lane') continue;
+            const point = toClient(x, y);
+            if (point) return { trackId: row.trackId, ...point };
+          }
+        }
+        return null;
+      },
+      visibleClipIds: () => visibleItems().map((item) => item.id),
+    });
+  }, [scrollRef]);
+
   /**
    * hitTest at this client point, in the scene's content-space coordinates:
    * the pointer's position relative to the canvas element, PLUS the scroll
@@ -1722,16 +1796,18 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       }
       const rect = { x0: startPoint.x, y0: startPoint.y, x1: point.x, y1: point.y };
       lassoRef.current = rect;
-      setLassoVersion((v) => v + 1);
- 
+
       // Live preview: union the base selection with whatever the box
-      // currently covers, same as the DOM path's mergedSelectedIds
-      // (selectedIds ∪ boxSelectedIds) recomputed on every lasso tick.
+      // currently covers. Kept in a ref and drawn directly (no React state,
+      // no app-wide selection write) — committed once in onUp below.
       const currentScene = latestRef.current.scene;
-      if (currentScene && setSelectedIds) {
+      if (currentScene) {
         const hitIds = currentScene.itemsInRect(rect).map((item) => item.id);
-        setSelectedIds([...new Set([...baseSelected, ...hitIds])]);
+        lassoSelectionRef.current = [...new Set([...baseSelected, ...hitIds])];
       }
+      // One canvas frame per move (coalesced by schedule), without
+      // re-rendering this component.
+      schedule();
  
       // Edge auto-scroll during the drag, same helper/behavior as the DOM
       // lasso (utils/timelineAutoScroll.js). headerWidth is 0 here (unlike
@@ -1757,6 +1833,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       window.removeEventListener('pointercancel', onUp);
       lassoDragRef.current = false;
       lassoRef.current = null;
+      lassoSelectionRef.current = null;
       setLassoVersion((v) => v + 1);
  
       // A cancelled gesture (touch taken over by the OS, window lost the
@@ -1789,7 +1866,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
-  }, [contentPointAtClientPoint, scrollRef, setSelectedIds, setSelectedEntityId, onClearSelection, onSeek]);
+  }, [contentPointAtClientPoint, scrollRef, schedule, setSelectedIds, setSelectedEntityId, onClearSelection, onSeek]);
  
   /**
    * Right-click / middle-click / Alt-drag pan, reimplemented verbatim from

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useLayoutEffect, useRef } from 'react';
 import { formatTimecode } from '../../utils/timeFormat';
+import { useThrottledCurrentTime } from '../../hooks/PlaybackContext';
 import { isTauri } from '../../services/tauriFsAdapter';
 import { openProjectInVsCode, openProjectInExplorer } from '../../services/ideLauncher';
 import { useUiZoom } from '../../services/uiZoom';
@@ -88,7 +89,17 @@ function useCompactHeader(ref) {
 
     const resizeObserver = new ResizeObserver(schedule);
     resizeObserver.observe(el); // window resize / zoom change
-    const mutationObserver = new MutationObserver(schedule);
+    // Text that changes constantly but never changes width (the running
+    // timecode, marked `data-fit-ignore`) must not re-fit: the fit probe forces
+    // up to four layouts, and the timecode ticks 15 times a second during
+    // playback.
+    const isIgnored = (node) => {
+      const element = node?.nodeType === 1 ? node : node?.parentElement;
+      return Boolean(element?.closest?.('[data-fit-ignore]'));
+    };
+    const mutationObserver = new MutationObserver((records) => {
+      if (records.some((record) => !isIgnored(record.target))) schedule();
+    });
     mutationObserver.observe(el, { childList: true, subtree: true, characterData: true });
     if (document.fonts?.ready) document.fonts.ready.then(schedule).catch(() => {});
 
@@ -100,10 +111,21 @@ function useCompactHeader(ref) {
   }, [ref]);
 }
 
+/**
+ * The running timecode, in its own component so a playback tick re-renders
+ * this one span instead of the whole header (dozens of buttons and icons).
+ */
+function LiveTimecode() {
+  const currentTime = useThrottledCurrentTime(15);
+  return <span className="timecode-current" data-fit-ignore="">{formatTimecode(currentTime)}</span>;
+}
+
 export function UnityHeader({
   projectName,
   setProjectName,
-  currentTime,
+  // Read at click time (frame-step buttons), so the header does not have to
+  // re-render on every playback tick just to keep a time value fresh.
+  getCurrentTime,
   totalDuration,
   isPlaying,
   isLooping,
@@ -263,7 +285,7 @@ export function UnityHeader({
           <button
             className="unity-transport-btn"
             title="Step Back 1 Frame (←)"
-            onClick={() => onSeek(currentTime - 1 / 30)}
+            onClick={() => onSeek(getCurrentTime() - 1 / 30)}
           >
             <ChevronLeft size={14} />
           </button>
@@ -279,7 +301,7 @@ export function UnityHeader({
           <button
             className="unity-transport-btn"
             title="Step Forward 1 Frame (→)"
-            onClick={() => onSeek(currentTime + 1 / 30)}
+            onClick={() => onSeek(getCurrentTime() + 1 / 30)}
           >
             <ChevronRight size={14} />
           </button>
@@ -294,7 +316,7 @@ export function UnityHeader({
         </div>
  
         <div className="unity-timecode-box">
-          <span className="timecode-current">{formatTimecode(currentTime)}</span>
+          <LiveTimecode />
           <span className="timecode-sep">/</span>
           <span className="timecode-total">{formatTimecode(totalDuration)}</span>
         </div>

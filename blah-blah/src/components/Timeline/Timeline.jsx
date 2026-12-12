@@ -205,8 +205,14 @@ export const Timeline = memo(function Timeline({
   // Mirrors lanesScrollRef's scrollLeft/scrollWidth/clientWidth as a
   // 0..1 thumb position + width so it stays visually in sync with
   // whatever scrolled the lanes (wheel, pan-drag, playhead auto-scroll).
-  const [scrollMetrics, setScrollMetrics] = useState({ left: 0, thumbRatio: 1, scrollRatio: 0 });
- 
+  //
+  // Written straight onto the thumb's style, NOT through React state: this
+  // runs on every scroll event (every frame of a wheel glide, a pan, edge
+  // auto-scroll, or playback auto-scroll), and a state update here re-rendered
+  // the whole Timeline — toolbar, every track row — once per frame just to move
+  // one small div.
+  const miniScrollbarThumbRef = useRef(null);
+
   const updateScrollMetrics = useCallback(() => {
     const el = lanesScrollRef.current;
     if (!el) return;
@@ -218,7 +224,10 @@ export const Timeline = memo(function Timeline({
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
     const thumbRatio = el.clientWidth > 0 ? Math.min(1, el.clientWidth / el.scrollWidth) : 1;
     const scrollRatio = maxScroll > 0 ? el.scrollLeft / maxScroll : 0;
-    setScrollMetrics({ left: el.scrollLeft, thumbRatio, scrollRatio });
+    const thumb = miniScrollbarThumbRef.current;
+    if (!thumb) return;
+    thumb.style.width = `${thumbRatio * 100}%`;
+    thumb.style.left = `${scrollRatio * (1 - thumbRatio) * 100}%`;
   }, []);
  
   // ── Track lane layout ──────────────────────────────────────────
@@ -1347,7 +1356,7 @@ export const Timeline = memo(function Timeline({
  
         {/* Always-visible horizontal minimap scrollbar. Its thumb width
             reflects how much of the total timeline is currently in view
-            (scrollMetrics.thumbRatio), and its position shows where that
+            (set imperatively by updateScrollMetrics), and its position shows where that
             view sits relative to the full track content — so at a glance
             you can tell whether a track's clips further out (like the
             ones past 00:20 in a long timeline) are off-screen, and drag
@@ -1358,11 +1367,8 @@ export const Timeline = memo(function Timeline({
           onPointerDown={handleMiniScrollbarPointerDown}
         >
           <div
+            ref={miniScrollbarThumbRef}
             className="timeline-mini-scrollbar-thumb"
-            style={{
-              width: `${scrollMetrics.thumbRatio * 100}%`,
-              left: `${scrollMetrics.scrollRatio * (1 - scrollMetrics.thumbRatio) * 100}%`,
-            }}
           />
         </div>
       </div>

@@ -48,6 +48,33 @@ export const TimeRuler = memo(function TimeRuler({
     if (noteDragCleanupRef.current) noteDragCleanupRef.current();
   }, []);
 
+  // Which viewport-sized chunk of the ruler is scrolled into view, starting one
+  // chunk to the LEFT of it: ticks are rendered for chunks start..start+2
+  // (see visibleTickIndices below). `size` is the scroll viewport's width.
+  // Updated from `.ruler-wrapper`'s own scroll events (Timeline.jsx mirrors the
+  // lanes' scrollLeft onto it), and only when the chunk actually changes.
+  const [visibleChunk, setVisibleChunk] = useState({ start: -1, size: 1600 });
+  useEffect(() => {
+    const wrapper = rulerRef.current?.parentElement;
+    if (!wrapper) return undefined;
+    const update = () => {
+      const size = Math.max(200, wrapper.clientWidth || 0) || 1600;
+      const start = Math.floor(wrapper.scrollLeft / size) - 1;
+      setVisibleChunk((prev) => (prev.start === start && prev.size === size ? prev : { start, size }));
+    };
+    update();
+    wrapper.addEventListener('scroll', update, { passive: true });
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(update);
+      observer.observe(wrapper);
+    }
+    return () => {
+      wrapper.removeEventListener('scroll', update);
+      observer?.disconnect();
+    };
+  }, []);
+
   const menuNote = menu?.noteId ? notes.find((n) => n.id === menu.noteId) || null : null;
 
   const timeAtClientX = (clientX) => {
@@ -201,7 +228,18 @@ export const TimeRuler = memo(function TimeRuler({
  
   const totalWidth = propTotalWidth || Math.max(totalDuration * pixelsPerSecond + 400, 1600);
   const numTicks = Math.ceil((totalWidth) / (tickInterval * pixelsPerSecond)) + 4;
- 
+
+  // Only the ticks near the visible window are rendered: a long project at a
+  // high zoom used to mount thousands of tick divs (one per tick across the
+  // WHOLE timeline) and rebuild all of them on every zoom frame. The window is
+  // tracked in viewport-sized chunks, so a scroll only re-renders this ruler
+  // when it crosses into a new chunk, not on every scroll frame.
+  const tickPx = tickInterval * pixelsPerSecond;
+  const firstTick = Math.max(0, Math.floor((visibleChunk.start * visibleChunk.size - HEADER_WIDTH) / tickPx) - 1);
+  const lastTick = Math.min(numTicks - 1, Math.ceil(((visibleChunk.start + 3) * visibleChunk.size) / tickPx) + 1);
+  const visibleTickIndices = [];
+  for (let i = firstTick; i <= lastTick; i++) visibleTickIndices.push(i);
+
   return (
     <div
       className="time-ruler"
@@ -306,7 +344,7 @@ export const TimeRuler = memo(function TimeRuler({
         </ContextMenu>
       )}
 
-      {Array.from({ length: numTicks }).map((_, i) => {
+      {visibleTickIndices.map((i) => {
         const timeSec = i * tickInterval;
         const leftPos = HEADER_WIDTH + timeSec * pixelsPerSecond;
         const isMajor = i % 2 === 0;

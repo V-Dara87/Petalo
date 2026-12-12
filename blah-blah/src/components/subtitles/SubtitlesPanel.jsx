@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
   Captions,
   Plus,
@@ -29,6 +29,79 @@ function formatSec(sec) {
   const n = Number(sec);
   return Number.isFinite(n) ? String(parseFloat(n.toFixed(6))) : '0';
 }
+
+/** One editable phrase row. Memoised: see the row callbacks in SubtitlesPanel. */
+const PhraseRow = memo(function PhraseRow({ phrase, isActive, onSeekPhrase, onUpdatePhrase, onRemovePhrase }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '5px 8px',
+        borderRadius: 5,
+        border: isActive
+          ? '1px solid rgba(56, 189, 248, 0.7)'
+          : '1px solid var(--unity-border, rgba(255,255,255,0.08))',
+        background: isActive ? 'rgba(56, 189, 248, 0.12)' : 'rgba(15, 23, 42, 0.35)',
+      }}
+    >
+      <button
+        type="button"
+        className="unity-btn unity-btn-secondary btn-xs"
+        style={{ fontSize: 10, padding: '2px 5px', fontFamily: 'monospace', flexShrink: 0 }}
+        title="Jump playhead to this phrase"
+        onClick={() => onSeekPhrase(phrase)}
+      >
+        {formatSec(phrase.startTime)}s
+      </button>
+
+      <input
+        type="number"
+        step="0.05"
+        min="0"
+        className="modal-text-input"
+        style={{ width: 58, fontSize: 11, padding: '2px 4px', fontFamily: 'monospace' }}
+        value={phrase.startTime}
+        onChange={(e) => {
+          const val = Math.max(0, Number(e.target.value) || 0);
+          onUpdatePhrase(phrase.id, { startTime: val });
+        }}
+      />
+      <span style={{ fontSize: 10, color: 'var(--unity-text-dim)' }}>→</span>
+      <input
+        type="number"
+        step="0.05"
+        min="0"
+        className="modal-text-input"
+        style={{ width: 58, fontSize: 11, padding: '2px 4px', fontFamily: 'monospace' }}
+        value={phrase.endTime}
+        onChange={(e) => {
+          const val = Math.max(0, Number(e.target.value) || 0);
+          onUpdatePhrase(phrase.id, { endTime: val });
+        }}
+      />
+
+      <input
+        type="text"
+        className="modal-text-input"
+        style={{ flex: 1, fontSize: 12, padding: '3px 6px' }}
+        value={phrase.text || ''}
+        onChange={(e) => onUpdatePhrase(phrase.id, { text: e.target.value })}
+      />
+
+      <button
+        type="button"
+        className="unity-btn unity-btn-secondary btn-xs"
+        style={{ padding: '3px 5px', color: '#f87171', flexShrink: 0 }}
+        title="Delete phrase"
+        onClick={() => onRemovePhrase(phrase.id)}
+      >
+        <Trash2 size={11} />
+      </button>
+    </div>
+  );
+});
 
 export function SubtitlesPanel({
   entities = [],
@@ -86,6 +159,25 @@ export function SubtitlesPanel({
       ),
     });
   };
+
+  // Row callbacks read the latest entity/component through a ref, so they keep
+  // one identity and the memo'd PhraseRows only re-render when their own
+  // phrase (or active state) changes — not on every playback tick, which used
+  // to re-render every row of a long subtitle track ~10 times a second.
+  const rowContextRef = useRef(null);
+  rowContextRef.current = { activeEntity, subtitleComponent, commitComponent, onSeek };
+  const handleSeekPhrase = useCallback((phrase) => {
+    const { activeEntity: entity, onSeek: seek } = rowContextRef.current;
+    seek?.((Number(entity?.startTime) || 0) + (Number(phrase.startTime) || 0));
+  }, []);
+  const handleUpdatePhrase = useCallback((phraseId, updates) => {
+    const { subtitleComponent: component, commitComponent: commit } = rowContextRef.current;
+    if (component) commit(updatePhrase(component, phraseId, updates));
+  }, []);
+  const handleRemovePhrase = useCallback((phraseId) => {
+    const { subtitleComponent: component, commitComponent: commit } = rowContextRef.current;
+    if (component) commit(removePhrase(component, phraseId));
+  }, []);
 
   const handleShift = (deltaSeconds) => {
     if (!subtitleComponent) return;
@@ -355,83 +447,16 @@ export function SubtitlesPanel({
           </div>
         )}
 
-        {phrases.map((phrase, index) => {
-          const isActive = activePhrase?.id === phrase.id;
-          return (
-            <div
-              key={phrase.id || index}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '5px 8px',
-                borderRadius: 5,
-                border: isActive
-                  ? '1px solid rgba(56, 189, 248, 0.7)'
-                  : '1px solid var(--unity-border, rgba(255,255,255,0.08))',
-                background: isActive ? 'rgba(56, 189, 248, 0.12)' : 'rgba(15, 23, 42, 0.35)',
-              }}
-            >
-              <button
-                type="button"
-                className="unity-btn unity-btn-secondary btn-xs"
-                style={{ fontSize: 10, padding: '2px 5px', fontFamily: 'monospace', flexShrink: 0 }}
-                title="Jump playhead to this phrase"
-                onClick={() =>
-                  onSeek?.((Number(activeEntity?.startTime) || 0) + (Number(phrase.startTime) || 0))
-                }
-              >
-                {formatSec(phrase.startTime)}s
-              </button>
-
-              <input
-                type="number"
-                step="0.05"
-                min="0"
-                className="modal-text-input"
-                style={{ width: 58, fontSize: 11, padding: '2px 4px', fontFamily: 'monospace' }}
-                value={phrase.startTime}
-                onChange={(e) => {
-                  const val = Math.max(0, Number(e.target.value) || 0);
-                  commitComponent(updatePhrase(subtitleComponent, phrase.id, { startTime: val }));
-                }}
-              />
-              <span style={{ fontSize: 10, color: 'var(--unity-text-dim)' }}>→</span>
-              <input
-                type="number"
-                step="0.05"
-                min="0"
-                className="modal-text-input"
-                style={{ width: 58, fontSize: 11, padding: '2px 4px', fontFamily: 'monospace' }}
-                value={phrase.endTime}
-                onChange={(e) => {
-                  const val = Math.max(0, Number(e.target.value) || 0);
-                  commitComponent(updatePhrase(subtitleComponent, phrase.id, { endTime: val }));
-                }}
-              />
-
-              <input
-                type="text"
-                className="modal-text-input"
-                style={{ flex: 1, fontSize: 12, padding: '3px 6px' }}
-                value={phrase.text || ''}
-                onChange={(e) =>
-                  commitComponent(updatePhrase(subtitleComponent, phrase.id, { text: e.target.value }))
-                }
-              />
-
-              <button
-                type="button"
-                className="unity-btn unity-btn-secondary btn-xs"
-                style={{ padding: '3px 5px', color: '#f87171', flexShrink: 0 }}
-                title="Delete phrase"
-                onClick={() => commitComponent(removePhrase(subtitleComponent, phrase.id))}
-              >
-                <Trash2 size={11} />
-              </button>
-            </div>
-          );
-        })}
+        {phrases.map((phrase, index) => (
+          <PhraseRow
+            key={phrase.id || index}
+            phrase={phrase}
+            isActive={activePhrase?.id === phrase.id}
+            onSeekPhrase={handleSeekPhrase}
+            onUpdatePhrase={handleUpdatePhrase}
+            onRemovePhrase={handleRemovePhrase}
+          />
+        ))}
       </div>
     </div>
   );
