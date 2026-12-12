@@ -24,6 +24,7 @@ import {
 } from '../utils/trackFxStore';
 import { disconnectMediaGainChain, resumeAudioContext, setMediaElementVolume } from '../utils/mediaAudio';
 import { resolveEffectiveVolume } from '../utils/trackAudio';
+import { registerDevTestHook } from '../utils/devTestHooks';
 
 export function useTrackFx({
   tracks,
@@ -135,6 +136,10 @@ export function useTrackFx({
         projectFolderHandle: projectRef.current,
         track,
         slot,
+        entities: entitiesRef.current,
+        mediaAssets: mediaAssetsRef.current,
+        playhead: playbackStoreRef.current?.getCurrentTime?.() ?? 0,
+        sampleRate,
       });
       if (result && result.stateHash !== slot.stateHash && onUpdateRef.current) {
         // One track update for the whole editor session -> one undo step. An
@@ -149,7 +154,7 @@ export function useTrackFx({
       console.warn('VST editor failed:', error);
       throw error;
     }
-  }, []);
+  }, [playbackStoreRef, sampleRate]);
 
   const bounceNow = useCallback((trackId) => {
     generationRef.current += 1;
@@ -257,6 +262,19 @@ export function useTrackFx({
     setTrackFxActions({ openEditor, bounceNow, audition, clearCache });
     return () => setTrackFxActions(null);
   }, [openEditor, bounceNow, audition, clearCache]);
+
+  // Dev builds only: lets the E2E tests (perf/e2e/vst.e2e.mjs) read bounce
+  // state and see whether the dry clip is muted while the wet file plays.
+  useEffect(() => registerDevTestHook('trackFx', {
+    getState: () => getTrackFxState(),
+    wetAudio: () => Array.from(audioRefs.current, ([trackId, aud]) => ({
+      trackId,
+      path: aud.__bbFxPath || null,
+      paused: aud.paused,
+      currentTime: aud.currentTime,
+      volume: aud.volume,
+    })),
+  }), []);
 
   useEffect(() => () => {
     for (const aud of audioRefs.current.values()) {

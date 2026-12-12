@@ -18,7 +18,7 @@
  * first one's (non-debuggable) process.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { writeSyntheticProject } from '../fixtures/syntheticProject.mjs';
@@ -144,9 +144,12 @@ export async function launchApp({ preset = 'medium', port = 9333, build = false,
   }
 
   log('Launching the app…');
+  // E2E_APP_LOG=<file> keeps the app's stdout/stderr (Rust panics, sidecar
+  // errors) when a test needs to know why the app went away.
+  const appLog = process.env.E2E_APP_LOG ? openSync(process.env.E2E_APP_LOG, 'w') : 'ignore';
   const app = spawn(APP_EXE, [project.projectFile], {
     cwd: TAURI_DIR,
-    stdio: 'ignore',
+    stdio: ['ignore', appLog, appLog],
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
   });
 

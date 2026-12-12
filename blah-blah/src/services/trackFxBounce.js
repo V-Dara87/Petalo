@@ -7,7 +7,7 @@
  * file is what preview and export consume, so both hear the same result.
  */
 
-import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { mixdownAudio } from '../engine/exportRunner';
 import { encodeWavFloat32 } from '../utils/wavEncoder';
 import {
@@ -119,10 +119,27 @@ async function pluginVersionTokens(slots) {
   return tokens;
 }
 
+/** Bytes per `write_vst_cache_chunk` call. */
+const WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Write a file inside the VST cache through the app's raw-body command.
+ *
+ * A five-minute dry track is over 100 MB. plugin-fs writeFile stalled
+ * WebView2 for a minute and then killed the page, so the bounce never
+ * finished and the track stayed dry. Raw chunks move about 20 MB/s.
+ */
 async function writeBytes(path, bytes) {
-  const fs = await fsApi();
-  await ensureDir(dirname(path));
-  await fs.writeFile(path, bytes);
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const headers = (append) => ({ path: encodeURIComponent(path), append: append ? '1' : '0' });
+  if (data.length === 0) {
+    await invoke('write_vst_cache_chunk', new Uint8Array(0), { headers: headers(false) });
+    return;
+  }
+  for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
+    const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES);
+    await invoke('write_vst_cache_chunk', chunk, { headers: headers(offset > 0) });
+  }
 }
 
 function trackRange(track, entities) {
@@ -380,21 +397,78 @@ export async function ensureFxStateFile({ projectFolderHandle, slot }) {
   return { stateFile: slot.stateFile, stateHash: await hashBytes(bytes) };
 }
 
+/** Seconds of the track the editor loops through the plugin. */
+const MONITOR_SECONDS = 20;
+
+/**
+ * Render a short dry piece of the track for the editor's live monitor: from
+ * the playhead when it is over the track's audio, else from the track's start.
+ * Returns null (editor opens silent) when the track has no audio.
+ */
+async function renderMonitorInput({ track, entities, mediaAssets, playhead, sampleRate }) {
+  const range = trackRange(track, entities);
+  if (!range) return null;
+  const at = Number(playhead) || 0;
+  const start = at >= range.start && at < range.end - 1 ? at : range.start;
+  const duration = Math.min(MONITOR_SECONDS, range.end - start);
+  if (!(duration > 0.2)) return null;
+  const dryTrack = { ...track, volume: 1, muted: false, solo: false, fx: [], fxBypassAll: true };
+  const buffer = await mixdownAudio({
+    entities: (entities || []).filter((entity) => entity?.trackId === track.id),
+    exportStartTime: start,
+    exportDuration: duration,
+    sampleRate,
+    tracks: [dryTrack],
+    mediaAssets,
+  });
+  if (!buffer) return null;
+  const path = joinPath(await cacheRoot(), `monitor-${String(track.id).replace(/[^\w-]/g, '_')}.wav`);
+  const left = buffer.getChannelData(0);
+  const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
+  await writeBytes(path, encodeWavFloat32([left, right], sampleRate));
+  return path;
+}
+
 /** Open the native editor and persist the state written on close. */
-export async function editFxSlot({ projectFolderHandle, track, slot }) {
+export async function editFxSlot({
+  projectFolderHandle,
+  track,
+  slot,
+  entities = null,
+  mediaAssets = [],
+  playhead = 0,
+  sampleRate = 48000,
+}) {
   if (!slot) return null;
   const root = projectPath(projectFolderHandle);
   if (!root) throw new Error('Save the project to a folder first — plugin state is stored in the project folder.');
   const statePath = absoluteStateFile(slot.stateFile, root);
   if (!statePath) throw new Error('This insert has no state file. Remove it and add the plugin again.');
   await ensureDir(dirname(statePath));
-  await openPluginEditor({
-    pluginPath: slot.pluginPath,
-    classId: slot.classId,
-    stateFile: await fileExists(statePath) ? statePath : null,
-    stateOut: statePath,
-    title: `${slot.name || 'VST3'} — ${track?.name || 'Track'}`,
-  });
+  // The monitor is a nicety: a track without audio still gets its editor.
+  let monitorInput = null;
+  if (entities) {
+    monitorInput = await renderMonitorInput({ track, entities, mediaAssets, playhead, sampleRate })
+      .catch((error) => {
+        console.warn('VST editor monitor audio could not be prepared:', error);
+        return null;
+      });
+  }
+  try {
+    await openPluginEditor({
+      pluginPath: slot.pluginPath,
+      classId: slot.classId,
+      stateFile: await fileExists(statePath) ? statePath : null,
+      stateOut: statePath,
+      title: `${slot.name || 'VST3'} — ${track?.name || 'Track'}`,
+      monitorInput,
+    });
+  } finally {
+    if (monitorInput) {
+      const fs = await fsApi();
+      await fs.remove(monitorInput).catch(() => {});
+    }
+  }
   const fs = await fsApi();
   const bytes = await fs.readFile(statePath);
   return { stateFile: slot.stateFile, stateHash: await hashBytes(bytes) };

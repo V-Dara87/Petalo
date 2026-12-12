@@ -63,6 +63,9 @@ export function isTrackFxPreviewActive(trackId) {
 export function setTrackFxActions(nextActions) {
   if (actions === nextActions) return;
   actions = nextActions;
+  // Subscribers compare `revision`; without a bump the Mixer keeps the null
+  // actions it read on its first render and Inserts never open an editor.
+  state = { ...state, revision: state.revision + 1 };
   emit();
 }
 

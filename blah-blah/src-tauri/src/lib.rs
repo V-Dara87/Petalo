@@ -162,6 +162,7 @@ const VSTHOST_ALLOWED_OPTIONS: &[&str] = &[
     "--title",
     "--auto-close-ms",
     "--editor-parent",
+    "--bundle",
 ];
 
 const MAX_ARG_COUNT: usize = 512;
@@ -345,6 +346,7 @@ fn validate_vsthost_paths(args: &[String]) -> Result<(), String> {
     validate_absolute_file_arg(args, "--in", "vsthost")?;
     validate_absolute_file_or_none_arg(args, "--state-in", "vsthost")?;
     validate_absolute_existing_path_arg(args, "--plugin", "vsthost")?;
+    validate_absolute_existing_path_arg(args, "--bundle", "vsthost")?;
     validate_absolute_existing_dir_arg(args, "--dir", "vsthost")?;
     validate_absolute_output_arg(args, "--out", "vsthost")?;
     validate_absolute_output_arg(args, "--state-out", "vsthost")?;
@@ -1187,6 +1189,88 @@ async fn verify_sha256(
     Ok(hash_hex.eq_ignore_ascii_case(expected_hash.trim()))
 }
 
+/// Decode `%XX` escapes (as written by `encodeURIComponent`) into UTF-8.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Largest chunk `write_vst_cache_chunk` accepts in one call.
+const VST_CACHE_CHUNK_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Write one chunk of a file inside `<app data>/vst-cache`.
+///
+/// The dry audio a VST bounce reads can be over 100 MB for a five-minute
+/// track. Sending that through `plugin-fs` writeFile stalled WebView2 for a
+/// minute and then killed the page; its file-handle `write` managed only
+/// ~1.4 MB/s. A raw-body command moves ~20 MB/s, so the webview sends the file
+/// in chunks here. Headers: `path` (absolute, inside vst-cache) and `append`
+/// ("1" appends, anything else truncates first).
+#[tauri::command]
+fn write_vst_cache_chunk(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<u64, String> {
+    use std::io::Write;
+
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("write_vst_cache_chunk: expected a raw byte body.".to_string());
+    };
+    if bytes.len() > VST_CACHE_CHUNK_MAX_BYTES {
+        return Err("write_vst_cache_chunk: chunk is too large.".to_string());
+    }
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    // Header values must be ASCII, so the path arrives percent-encoded
+    // (encodeURIComponent) and a non-ASCII user or folder name survives.
+    let encoded = header("path").ok_or("write_vst_cache_chunk: missing path header.")?;
+    let raw_path = percent_decode(&encoded).ok_or("write_vst_cache_chunk: bad path encoding.")?;
+    let path = PathBuf::from(&raw_path);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("write_vst_cache_chunk: path must be absolute without '..'.".to_string());
+    }
+    let cache_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to get app data dir: {e}"))?
+        .join("vst-cache");
+    // Compare with the same separators: the webview sends forward slashes.
+    let normalize = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    let parent = path.parent().ok_or("write_vst_cache_chunk: path has no folder.")?;
+    let parent_norm = normalize(parent);
+    let cache_norm = normalize(&cache_dir);
+    if !(parent_norm == cache_norm || parent_norm.starts_with(&format!("{cache_norm}/"))) {
+        return Err("write_vst_cache_chunk: path must be inside the VST cache folder.".to_string());
+    }
+    std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+
+    let append = header("append").as_deref() == Some("1");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(&path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    file.write_all(bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    Ok(len)
+}
+
 #[tauri::command]
 async fn get_app_data_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = app
@@ -1590,6 +1674,7 @@ pub fn run() {
       cancel_process,
       verify_sha256,
       get_app_data_dir,
+      write_vst_cache_chunk,
       allow_project_dir,
       allow_user_path,
       set_ui_zoom,
