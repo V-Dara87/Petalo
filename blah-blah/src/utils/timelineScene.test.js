@@ -357,3 +357,92 @@ test('a transition off the cut is flagged as an orphan; one on it is not', () =>
   assert.equal(scene.byId.get('onCut').transitionLabel, 'Crossfade');
   assert.equal(scene.byId.get('onCut').transitionPreset, 'crossfade');
 });
+
+// ── Subtitle phrase blocks ────────────────────────────────────────────────
+
+const subtitleClip = (id, trackId, startTime, duration, phrases) => ({
+  id,
+  trackId,
+  name: id,
+  startTime,
+  duration,
+  active: true,
+  components: [{ type: 'SubtitleTrack', timingMode: 'range', displayMode: 'set', phrases }],
+});
+const phrase = (id, startTime, endTime) => ({ id, startTime, endTime, text: id, mode: 'set' });
+
+test('a subtitle clip exposes its phrases sorted, and a plain clip does not', () => {
+  const scene = buildTimelineScene({
+    tracks: [TRACKS[0]],
+    clips: [
+      subtitleClip('s', 't1', 0, 10, [phrase('b', 4, 5), phrase('a', 1, 2)]),
+      clip('v', 't1', 20, 2),
+    ],
+    pixelsPerSecond: 40,
+  });
+  assert.deepEqual(scene.byId.get('s').subtitlePhrases.map((p) => p.id), ['a', 'b']);
+  assert.equal(scene.byId.get('v').subtitlePhrases, undefined);
+});
+
+test('hitTest returns the phrase under the pointer, positioned by clip start + LOCAL time', () => {
+  const pps = 40;
+  const scene = buildTimelineScene({
+    tracks: [TRACKS[0]],
+    // Clip starts at 10s; phrase 'a' is local 2s..4s, so timeline 12s..14s.
+    clips: [subtitleClip('s', 't1', 10, 10, [phrase('a', 2, 4)])],
+    pixelsPerSecond: pps,
+  });
+  const item = scene.byId.get('s');
+  const y = item.y + 30; // inside the strip, below the 20px title area
+  const mid = scene.hitTest(13 * pps, y);
+  assert.equal(mid.zone, CLIP_ZONES.PHRASE_BODY);
+  assert.equal(mid.phraseId, 'a');
+  assert.equal(mid.clipId, 's');
+
+  assert.equal(scene.hitTest(12 * pps + 2, y).zone, CLIP_ZONES.PHRASE_TRIM_LEFT);
+  assert.equal(scene.hitTest(14 * pps - 2, y).zone, CLIP_ZONES.PHRASE_TRIM_RIGHT);
+});
+
+test('outside the strip or outside every phrase the hit falls back to the plain card zones', () => {
+  const pps = 40;
+  const scene = buildTimelineScene({
+    tracks: [TRACKS[0]],
+    clips: [subtitleClip('s', 't1', 10, 10, [phrase('a', 2, 4)])],
+    pixelsPerSecond: pps,
+  });
+  const item = scene.byId.get('s');
+  // Title area above the strip: still the clip body.
+  const title = scene.hitTest(13 * pps, item.y + 8);
+  assert.equal(title.zone, CLIP_ZONES.BODY);
+  // Strip, but no phrase there.
+  const gap = scene.hitTest(18 * pps, item.y + 30);
+  assert.equal(gap.zone, CLIP_ZONES.BODY);
+  // A phrase touching the card's own left edge does not steal the clip's trim handle.
+  const edge = buildTimelineScene({
+    tracks: [TRACKS[0]],
+    clips: [subtitleClip('s', 't1', 10, 10, [phrase('a', 0, 4)])],
+    pixelsPerSecond: pps,
+  });
+  assert.equal(edge.hitTest(10 * pps + 2, edge.byId.get('s').y + 30).zone, CLIP_ZONES.TRIM_LEFT);
+});
+
+test('a locked track gets no phrase hits', () => {
+  const pps = 40;
+  const scene = buildTimelineScene({
+    tracks: [TRACKS[1]],
+    clips: [subtitleClip('s', 't2', 0, 10, [phrase('a', 2, 4)])],
+    pixelsPerSecond: pps,
+  });
+  const hit = scene.hitTest(3 * pps, scene.byId.get('s').y + 30);
+  assert.equal(hit.zone, CLIP_ZONES.BODY);
+  assert.equal(hit.phraseId, undefined);
+});
+
+test('a collapsed (short) track draws no phrase strip', () => {
+  const scene = buildTimelineScene({
+    tracks: [{ ...TRACKS[0], height: 40 }],
+    clips: [subtitleClip('s', 't1', 0, 10, [phrase('a', 2, 4)])],
+    pixelsPerSecond: 40,
+  });
+  assert.equal(scene.byId.get('s').subtitlePhrases, undefined);
+});

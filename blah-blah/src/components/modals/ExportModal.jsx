@@ -116,6 +116,10 @@ export function ExportModal({
   ); // '720p' | '1080p' | '4k' | 'project'
   const [fps, setFps] = useState('30');
   const [quality, setQuality] = useState('high');
+  // Motion blur (export-only): off by default. Samples trade smoothness for time.
+  const [motionBlurEnabled, setMotionBlurEnabled] = useState(false);
+  const [motionBlurSamples, setMotionBlurSamples] = useState('8');
+  const [motionBlurAngle, setMotionBlurAngle] = useState('180');
  
   // Export engine: 'webcodecs' (default/browser) or 'ffmpeg' (Tauri sidecar)
   const [engine, setEngine] = useState('webcodecs');
@@ -635,6 +639,11 @@ export function ExportModal({
           canvasContainers,
           videoFrameProvider,
           mediaAssets,
+          motionBlur: {
+            enabled: motionBlurEnabled,
+            samples: Number(motionBlurSamples),
+            shutterAngle: Number(motionBlurAngle),
+          },
         });
  
         const frameTimestampUs = Math.round((i / targetFps) * 1_000_000);
@@ -1152,6 +1161,53 @@ export function ExportModal({
                           <option value="standard">Standard Bitrate (4 Mbps)</option>
                           <option value="high">High Quality (8 Mbps)</option>
                           <option value="ultra">Ultra Fidelity (16 Mbps)</option>
+                        </select>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="param-field">
+                    <label className="param-label">Motion Blur</label>
+                    <select
+                      className="unity-select"
+                      value={motionBlurEnabled ? 'on' : 'off'}
+                      onChange={(e) => setMotionBlurEnabled(e.target.value === 'on')}
+                      disabled={isExporting}
+                    >
+                      <option value="off">Off</option>
+                      <option value="on">On (slower export)</option>
+                    </select>
+                  </div>
+
+                  {motionBlurEnabled && (
+                    <>
+                      <div className="param-field">
+                        <label className="param-label">Blur Samples</label>
+                        <select
+                          className="unity-select"
+                          value={motionBlurSamples}
+                          onChange={(e) => setMotionBlurSamples(e.target.value)}
+                          disabled={isExporting}
+                        >
+                          <option value="4">4 (Fast)</option>
+                          <option value="8">8 (Balanced)</option>
+                          <option value="16">16 (Smooth)</option>
+                          <option value="32">32 (Highest quality)</option>
+                        </select>
+                      </div>
+
+                      <div className="param-field">
+                        <label className="param-label">Shutter Angle</label>
+                        <select
+                          className="unity-select"
+                          value={motionBlurAngle}
+                          onChange={(e) => setMotionBlurAngle(e.target.value)}
+                          disabled={isExporting}
+                        >
+                          <option value="90">90° (Subtle)</option>
+                          <option value="180">180° (Film)</option>
+                          <option value="270">270°</option>
+                          <option value="360">360° (Maximum)</option>
                         </select>
                       </div>
                     </>

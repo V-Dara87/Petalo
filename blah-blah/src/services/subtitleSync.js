@@ -66,7 +66,7 @@ export function snapPhrasesToEnergyValleys(
       }
     }
 
-    const snapped = Number((bestIdx * frameSeconds).toFixed(3));
+    const snapped = Number((bestIdx * frameSeconds).toFixed(6));
     if (snapped > minTime && snapped < maxTime) {
       prev.endTime = snapped;
       next.startTime = snapped;

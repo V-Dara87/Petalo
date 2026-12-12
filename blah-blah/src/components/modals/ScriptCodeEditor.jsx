@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { readClipboardText } from '../../utils/clipboardText';
 import { EditorState, StateEffect, StateField, RangeSet, RangeSetBuilder } from '@codemirror/state';
 import {
   EditorView,
@@ -441,12 +442,8 @@ async function runMenuItem(view, id) {
       return true;
     }
     case 'paste': {
-      let text = '';
-      try {
-        text = await navigator.clipboard.readText();
-      } catch {
-        return false; // clipboard access refused: Ctrl+V still works
-      }
+      // Clipboard access refused: Ctrl+V still works.
+      const text = await readClipboardText();
       if (!text) return false;
       view.dispatch({ ...view.state.replaceSelection(text), scrollIntoView: true, userEvent: 'input.paste' });
       return true;

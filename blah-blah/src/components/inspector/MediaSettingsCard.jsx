@@ -4,13 +4,12 @@ import { InspectorCardHeader } from './InspectorCardHeader';
 import { FieldContextRow } from './InspectorField';
  
 /**
- * Volume-only settings card, rendered once for VideoRenderer and once for
- * AudioSource — same body shape, different `compType`/title/foldout key.
- * Pulled out of UnityInspector.jsx (Step 9) as a single shared component
- * instead of two near-identical copies.
+ * Volume-only settings card for AudioSource. VideoRenderer intentionally has
+ * no volume control (video sound is owned by the paired audio clip).
+ * Pulled out of UnityInspector.jsx (Step 9).
  */
 export function MediaSettingsCard({
-  compType, // 'VideoRenderer' | 'AudioSource'
+  compType, // 'AudioSource'
   comp,
   title,
   isOpen,
@@ -60,4 +59,3 @@ export function MediaSettingsCard({
     </div>
   );
 }
- 

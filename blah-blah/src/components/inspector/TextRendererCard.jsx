@@ -1,6 +1,7 @@
 import { Type, Trash2 } from 'lucide-react';
 import { InspectorFieldList, FieldContextRow, TEXT_RENDERER_FIELDS } from './InspectorField';
 import { FontFamilyPicker } from './FontFamilyPicker';
+import { ImeText } from './ImeText';
 import { EntityRefSlot } from './RefSlot';
 import { InspectorCardHeader } from './InspectorCardHeader';
 import { isTextDrivenBySubtitle } from '../../engine/textRenderer';
@@ -60,7 +61,8 @@ export function TextRendererCard({
  
       {isOpen && (
         <div className="inspector-card-body">
-          <textarea
+          <ImeText
+            as="textarea"
             className="inspector-textarea"
             rows={2}
             value={drivenBySubtitle ? '' : (textComp.text || '')}
@@ -112,4 +114,3 @@ export function TextRendererCard({
     </div>
   );
 }
- 

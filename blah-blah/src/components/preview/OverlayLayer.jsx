@@ -362,6 +362,20 @@ export function OverlayLayer({
             />
           )}
  
+          {/* Image Component */}
+          {entity.components
+            .filter((c) => c.type === 'ImageRenderer')
+            .map((c) => (
+              <img
+                key="image"
+                src={c.src || entity.src}
+                alt=""
+                draggable={false}
+                crossOrigin="anonymous"
+                style={{ display: 'block', width: `${c.width}px`, height: `${c.height}px`, maxWidth: 'none' }}
+              />
+            ))}
+
           {/* Shape Component */}
           {shapeComp && (
             is3DShape(shapeComp.shapeType) ? (

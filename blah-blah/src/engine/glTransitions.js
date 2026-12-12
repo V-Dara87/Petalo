@@ -716,7 +716,48 @@ export function renderTransitionFrame(targetCanvas, presetId, progress = 0.5, pa
   }
 }
 
-export function startTransitionPreviewLoop(targetCanvas, presetId, getParams = null) {
+export function renderTransitionPreviewFrame(
+  targetCanvas,
+  presetId,
+  progress = 0.5,
+  params = {}
+) {
+  if (!cachedPreviewTextures && typeof window !== 'undefined') {
+    cachedPreviewTextures = createPreviewTextures();
+  }
+  if (!cachedPreviewTextures || !targetCanvas) return false;
+
+  const { fromCanvas, toCanvas } = cachedPreviewTextures;
+  const renderer = getSharedGLTransitionRenderer();
+  if (!renderer) return false;
+
+  const ctx = targetCanvas.getContext('2d');
+  if (!ctx) return false;
+
+  const rendered = renderer.render({
+    from: fromCanvas,
+    to: toCanvas,
+    progress: Math.max(0, Math.min(1, Number(progress) || 0)),
+    presetId,
+    params: params || {},
+    width: targetCanvas.width,
+    height: targetCanvas.height,
+  });
+
+  if (rendered) {
+    ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+    ctx.drawImage(rendered, 0, 0, targetCanvas.width, targetCanvas.height);
+    return true;
+  }
+  return false;
+}
+
+export function startTransitionPreviewLoop(
+  targetCanvas,
+  presetId,
+  getParams = null,
+  onProgress = null
+) {
   if (!cachedPreviewTextures && typeof window !== 'undefined') {
     cachedPreviewTextures = createPreviewTextures();
   }
@@ -739,6 +780,10 @@ export function startTransitionPreviewLoop(targetCanvas, presetId, getParams = n
       progress = (cycle - 0.15) / 0.7;
     } else {
       progress = 1;
+    }
+
+    if (typeof onProgress === 'function') {
+      onProgress(progress);
     }
 
     const currentParams = typeof getParams === 'function' ? getParams() : (getParams || {});

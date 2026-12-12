@@ -651,23 +651,7 @@ export const UnityInspector = memo(function UnityInspector({
           />
         )}
  
-        {/* ========== MEDIA SETTINGS (VideoRenderer / AudioSource volume) ========== */}
-        {videoComp && (
-          <MediaSettingsCard
-            compType="VideoRenderer"
-            comp={videoComp}
-            title={audioComp ? 'Video Media Settings' : 'Media Settings'}
-            isOpen={openFoldouts.VideoMedia !== undefined ? openFoldouts.VideoMedia : openFoldouts.Media}
-            onToggle={() => toggleFoldout(audioComp ? 'VideoMedia' : 'Media')}
-            dragOverCompType={dragOverCompType}
-            handleCardDragStart={handleCardDragStart}
-            handleCardDragOver={handleCardDragOver}
-            handleCardDrop={handleCardDrop}
-            handleCardDragEnd={handleCardDragEnd}
-            updateComponent={updateComponent}
-          />
-        )}
- 
+        {/* ========== MEDIA SETTINGS (AudioSource volume only — video has no volume control) ========== */}
         {audioComp && (
           <MediaSettingsCard
             compType="AudioSource"

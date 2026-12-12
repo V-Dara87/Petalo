@@ -20,24 +20,43 @@
  */
 import { createPhrase } from './subtitleTrack.js';
 
-const SRT_TIME_RE = /(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/;
+// Hours may exceed 2 digits and the fraction may be 1-9 digits long. Standard SRT
+// is milliseconds (3 digits), but we accept finer fractions so high-precision
+// files round-trip without losing sub-millisecond timing.
+const SRT_TIME_RE = /(\d{2,}):(\d{2}):(\d{2})[,.](\d{1,9})/;
+
+/** Default number of fractional-second digits written by `toSrt` (6 = microseconds). */
+export const DEFAULT_SRT_DIGITS = 6;
 const SRT_TIMING_LINE_RE = new RegExp(
   `${SRT_TIME_RE.source}\\s*-->\\s*${SRT_TIME_RE.source}`
 );
 
-function srtTimeToSeconds(h, m, s, ms) {
-  return Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(ms) / 1000;
+function srtTimeToSeconds(h, m, s, frac) {
+  // `frac` is the digit string after the separator ("5" = .5s, "0405" = .0405s).
+  const fraction = Number(`0.${frac}`);
+  return Number(h) * 3600 + Number(m) * 60 + Number(s) + fraction;
 }
 
-function secondsToSrtTime(totalSeconds) {
-  const safe = Math.max(0, totalSeconds || 0);
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  const s = Math.floor(safe % 60);
-  const ms = Math.round((safe - Math.floor(safe)) * 1000);
+function clampDigits(digits) {
+  const n = Math.round(Number(digits));
+  if (!Number.isFinite(n)) return DEFAULT_SRT_DIGITS;
+  return Math.min(9, Math.max(0, n));
+}
+
+function secondsToSrtTime(totalSeconds, digits = DEFAULT_SRT_DIGITS) {
+  const d = clampDigits(digits);
+  const scale = 10 ** d;
+  // Work in whole fraction-units so rounding can never produce "1000" ms
+  // or a 60-second field (carry propagates through the integer maths).
+  const totalUnits = Math.round(Math.max(0, Number(totalSeconds) || 0) * scale);
+  const wholeSeconds = Math.floor(totalUnits / scale);
+  const fracUnits = totalUnits - wholeSeconds * scale;
+  const h = Math.floor(wholeSeconds / 3600);
+  const m = Math.floor((wholeSeconds % 3600) / 60);
+  const s = wholeSeconds % 60;
   const pad2 = (n) => String(n).padStart(2, '0');
-  const pad3 = (n) => String(n).padStart(3, '0');
-  return `${pad2(h)}:${pad2(m)}:${pad2(s)},${pad3(ms)}`;
+  const base = `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+  return d === 0 ? base : `${base},${String(fracUnits).padStart(d, '0')}`;
 }
 
 /**
@@ -70,9 +89,9 @@ export function parseSrt(srtText) {
 
     const match = lines[timingLineIndex].match(SRT_TIMING_LINE_RE);
     if (!match) continue;
-    const [, h1, m1, s1, ms1, h2, m2, s2, ms2] = match;
-    const startTime = srtTimeToSeconds(h1, m1, s1, ms1);
-    const endTime = srtTimeToSeconds(h2, m2, s2, ms2);
+    const [, h1, m1, s1, f1, h2, m2, s2, f2] = match;
+    const startTime = srtTimeToSeconds(h1, m1, s1, f1);
+    const endTime = srtTimeToSeconds(h2, m2, s2, f2);
 
     const text = lines
       .slice(timingLineIndex + 1)
@@ -92,15 +111,19 @@ export function parseSrt(srtText) {
  * `language` have no SRT equivalent and are dropped here (they live on
  * long-term in project.json, not in exported SRT). Multi-line phrase
  * text is preserved as-is inside a block.
+ *
+ * `options.digits` sets how many fractional-second digits are written
+ * (default 6; 3 = classic millisecond SRT for strict players).
  */
-export function toSrt(phrases) {
+export function toSrt(phrases, options = {}) {
+  const digits = options.digits ?? DEFAULT_SRT_DIGITS;
   if (!phrases || phrases.length === 0) return '';
 
   const sorted = [...phrases].sort((a, b) => a.startTime - b.startTime);
   return sorted
     .map((phrase, i) => {
       const index = i + 1;
-      const timing = `${secondsToSrtTime(phrase.startTime)} --> ${secondsToSrtTime(phrase.endTime)}`;
+      const timing = `${secondsToSrtTime(phrase.startTime, digits)} --> ${secondsToSrtTime(phrase.endTime, digits)}`;
       return `${index}\n${timing}\n${phrase.text || ''}`;
     })
     .join('\n\n') + '\n';

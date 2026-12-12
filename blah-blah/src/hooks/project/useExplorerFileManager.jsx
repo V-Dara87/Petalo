@@ -343,11 +343,11 @@ export function useExplorerFileManager({
  
     importMediaFiles({
       files,
-      onAddMediaAsset: (asset) => {
+      onAddMediaAsset: (asset, file) => {
         if (destFolder) {
           asset.folder = destFolder;
         }
-        onAddMediaAsset?.(asset);
+        onAddMediaAsset?.(asset, file);
       },
       mediaAssets,
       onDuplicatesDetected: (count) => setDupeNotice(count),

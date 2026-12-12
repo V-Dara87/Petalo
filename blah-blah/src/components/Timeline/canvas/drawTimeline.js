@@ -19,7 +19,7 @@
  * / live-recording preview).
  */
 import { getTickIntervalSeconds } from '../../../utils/timelineLayout.js';
-import { cursorForZone, TRIM_HANDLE_WIDTH_PX } from '../../../utils/timelineScene.js';
+import { cursorForZone, trimZoneWidth, subtitleStripRect, phraseBox } from '../../../utils/timelineScene.js';
 import { drawWaveformEnvelope, drawWaveformPlaceholder } from './drawWaveform.js';
 
 /**
@@ -317,6 +317,7 @@ export function drawTimelineScene(ctx, {
       // clip costs only what is actually on screen (see drawWaveform's
       // visible-bucket culling).
       view,
+      pps,
     });
   }
   for (const item of transitions) {
@@ -466,6 +467,7 @@ function drawClipCard(ctx, {
   peaksFor,
   peaksPending,
   view,
+  pps,
 }) {
   // Selection lives here, not in the scene: see the note in timelineScene.js.
   const isSelected = selected.has(item.id);
@@ -546,6 +548,20 @@ function drawClipCard(ctx, {
   // the card's TOOLTIP, not its label.
   drawCardText(ctx, { item, theme, category: item.category, x, y, w, h });
 
+  // Subtitle phrases as editable blocks along the bottom of the card.
+  drawSubtitlePhrases(ctx, { item, hover, view, pps });
+
+  // Visible trim grips, so it is clear where to grab to change the clip range.
+  if ((isSelected || isHovered) && !item.isLocked && w >= 24) {
+    const edge = trimZoneWidth(w);
+    for (const ex of [x, x + w - edge]) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.fillRect(ex, y, edge, h);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ex + edge / 2 - 1, y + h / 4, 2, h / 2);
+    }
+  }
+
   ctx.restore();
 
   // ── State borders, in the DOM's own precedence ──────────────────────────
@@ -592,6 +608,73 @@ function drawClipCard(ctx, {
   } else if (item.isMissingMedia) {
     ctx.fillStyle = MISSING_MEDIA_COLOR;
     ctx.fillText('⚠', x + w - 14, y + 9);
+  }
+  ctx.restore();
+}
+
+const PHRASE_FILL = 'rgba(56, 189, 248, 0.30)';
+const PHRASE_FILL_HOVER = 'rgba(56, 189, 248, 0.55)';
+const PHRASE_BORDER = 'rgba(56, 189, 248, 0.9)';
+
+/**
+ * The phrases of a SubtitleTrack clip, drawn as blocks in the card's strip.
+ * Phrase times are entity-LOCAL, so a block sits at card.x + startTime * pps
+ * (phraseBox). During a phrase drag the pending phrases arrive as
+ * `item.previewComponents` (utils/dragPreview.js) instead of the committed
+ * list. The caller's rounded clip is still active, so blocks never overhang
+ * the card. Only blocks inside the visible x range are drawn.
+ */
+function drawSubtitlePhrases(ctx, { item, hover, view, pps }) {
+  if (!pps || !subtitleStripRect(item)) return;
+  let phrases = item.subtitlePhrases;
+  if (item.previewComponents) {
+    const track = item.previewComponents.find((c) => c?.type === 'SubtitleTrack');
+    phrases = track?.phrases;
+  }
+  if (!phrases || phrases.length === 0) return;
+
+  const left = view.scrollLeft - 24;
+  const right = view.scrollLeft + view.width + 24;
+  const hoveredId = hover?.clipId === item.id ? hover.phraseId : null;
+
+  ctx.save();
+  ctx.font = '9px system-ui, -apple-system, Segoe UI, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  // Pass 1: every visible block in ONE path (one fill, one stroke) instead of
+  // a path + fill + stroke per phrase. Pass 2: the hovered block on top.
+  const visible = [];
+  let hoveredBox = null;
+  ctx.beginPath();
+  for (const phrase of phrases) {
+    const box = phraseBox(item, phrase, pps);
+    if (!box || box.x + box.width < left || box.x > right) continue;
+    visible.push({ box, phrase });
+    if (hoveredId === phrase.id) { hoveredBox = box; continue; }
+    roundRect(ctx, box.x, box.y, box.width, box.height, 3);
+  }
+  ctx.fillStyle = PHRASE_FILL;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = PHRASE_BORDER;
+  ctx.stroke();
+  if (hoveredBox) {
+    ctx.beginPath();
+    roundRect(ctx, hoveredBox.x, hoveredBox.y, hoveredBox.width, hoveredBox.height, 3);
+    ctx.fillStyle = PHRASE_FILL_HOVER;
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Labels: no per-phrase clip/save/measure. The text is cut to the number of
+  // characters that fit (~5px each) and only drawn when the block is wide enough.
+  ctx.fillStyle = CARD_TITLE_COLOR;
+  for (const { box, phrase } of visible) {
+    if (box.width < 28 || !phrase.text) continue;
+    const text = String(phrase.text);
+    const maxChars = Math.floor((box.width - 8) / 5);
+    ctx.fillText(text.length > maxChars ? `${text.slice(0, Math.max(1, maxChars - 1))}…` : text, box.x + 4, box.y + box.height / 2);
   }
   ctx.restore();
 }
@@ -729,7 +812,7 @@ function drawTransitionCard(ctx, { item, selected, hover }) {
   ctx.restore();
 
   // `.transition-edge-handle`: 7px of rgba(0,0,0,0.35) inside each edge.
-  const edge = Math.min(TRIM_HANDLE_WIDTH_PX, w / 2);
+  const edge = trimZoneWidth(w);
   ctx.save();
   ctx.globalAlpha = item.isLocked ? 0.7 : 1;
   ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';

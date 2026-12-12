@@ -40,8 +40,8 @@ export function createSubtitlePhrase({
 
   const phrase = {
     id: id || `phrase-${crypto.randomUUID()}`,
-    startTime: Number(start.toFixed(3)),
-    endTime: Number(end.toFixed(3)),
+    startTime: Number(start.toFixed(6)),
+    endTime: Number(end.toFixed(6)),
     text: cleanText,
   };
 
@@ -54,13 +54,13 @@ export function createSubtitlePhrase({
 function parseSrtTimestamp(ts) {
   const match = String(ts ?? '')
     .trim()
-    .match(/^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})$/);
+    .match(/^(\d{1,}):(\d{2}):(\d{2})[,.](\d{1,9})$/);
   if (!match) return NaN;
   const hours = Number(match[1]);
   const minutes = Number(match[2]);
   const seconds = Number(match[3]);
-  const ms = Number(match[4].padEnd(3, '0'));
-  return hours * 3600 + minutes * 60 + seconds + ms / 1000;
+  const fraction = Number(`0.${match[4]}`);
+  return hours * 3600 + minutes * 60 + seconds + fraction;
 }
 
 /**
@@ -439,7 +439,7 @@ export function snapPhrasesToEnergyValleys(
       }
     }
 
-    const snapped = Number((bestIdx * frameSeconds).toFixed(3));
+    const snapped = Number((bestIdx * frameSeconds).toFixed(6));
     if (snapped > minTime && snapped < maxTime) {
       prev.endTime = snapped;
       next.startTime = snapped;

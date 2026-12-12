@@ -318,7 +318,7 @@ let processing = false;
  * retry (used when the underlying file is replaced).
  */
 export function enqueuePeakGeneration(asset) {
-  if (!isPeakGenerationSupported() || !projectDirHandle || !asset?.id || !asset?.path) return;
+  if (!isPeakGenerationSupported() || !projectDirHandle || !asset?.id || !asset?.path || asset.type === 'image') return;
   const entry = statuses.get(asset.id);
   const current = entry?.status;
   // Terminal-ish states: already done, or in flight. A `failed` asset is

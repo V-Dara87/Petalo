@@ -64,9 +64,18 @@
   user-select: none;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
   display: flex;
   align-items: center;
+}
+ 
+/* text-overflow only works on a block child, not on the flex container itself,
+   so long high-precision values (e.g. 12.345678) now ellipsise instead of clipping. */
+.drag-number-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
  
 .drag-number-input {
@@ -84,4 +93,3 @@
 .drag-number-input.editing {
   color: var(--unity-accent-blue);
 }
- 

@@ -1,3 +1,4 @@
+import { ImeText } from './ImeText';
 import { memo, useMemo } from 'react';
 import { RotateCcw, Sliders } from 'lucide-react';
 import { DragNumber } from '../shared/DragNumber';
@@ -391,7 +392,7 @@ function renderControl(type, name, value, defaultVal, onChange) {
 
     default:
       return (
-        <input
+        <ImeText
           type="text"
           className="inspector-num-input"
           value={value ?? ''}

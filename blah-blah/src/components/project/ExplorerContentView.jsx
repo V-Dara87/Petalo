@@ -421,12 +421,14 @@ export const ExplorerContentView = memo(function ExplorerContentView({
  
             if (itemKind === 'media') {
               const isVideo = item.type === 'video';
-              iconElement = isVideo ? (
+              iconElement = item.type === 'image' ? (
+                <img src={item.url} alt="" style={{ width: isGridView ? 28 : 15, height: isGridView ? 28 : 15, objectFit: 'contain' }} />
+              ) : isVideo ? (
                 <Film size={isGridView ? 28 : 15} className="text-indigo" />
               ) : (
                 <Music size={isGridView ? 28 : 15} className="text-emerald" />
               );
-              typeLabel = isVideo ? 'Video' : 'Audio';
+              typeLabel = item.type === 'image' ? 'Image' : isVideo ? 'Video' : 'Audio';
               metaString = shortDuration(item.duration);
               sizeString = item.size ? formatFileSize(item.size) : metaString;
             } else if (itemKind === 'prefab') {

@@ -80,7 +80,7 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 // Real media duration probing (metadata-only, same technique + fallback as
 // the import path) — reused here because reload rebuilds mediaAssets by
 // scanning media/ on disk and must not stamp a placeholder duration.
-import { probeMediaElementDuration, MEDIA_FALLBACK_DURATION } from './mediaImport';
+import { probeImageSize, KNOWN_IMAGE_EXTENSIONS, probeMediaElementDuration, MEDIA_FALLBACK_DURATION } from './mediaImport';
  
 // ─── Save coordination: per-project lock + "last synced" cache ───────────────
 //
@@ -692,7 +692,8 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
     const isVideo = !isLegacyRecording && (ext.endsWith('.mp4') || ext.endsWith('.webm') || ext.endsWith('.mov'));
     const isAudio = isLegacyRecording || ext.endsWith('.mp3') || ext.endsWith('.wav') || ext.endsWith('.ogg') || ext.endsWith('.aac');
  
-    if (!isVideo && !isAudio) return null;
+    const isImage = KNOWN_IMAGE_EXTENSIONS.some((x) => ext.endsWith(`.${x}`));
+    if (!isVideo && !isAudio && !isImage) return null;
  
     // Tauri: stream straight off disk through the asset protocol
     // (HTTP Range requests) instead of slurping the whole file into
@@ -723,17 +724,20 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
     // Tauri) — same technique and fallback the import path uses. Without
     // this, reloading a project would stamp a placeholder on every asset
     // and silently discard the durations import probed correctly.
-    const probedDuration = await probeMediaElementDuration(url, isVideo);
-    const duration = probedDuration || MEDIA_FALLBACK_DURATION[isVideo ? 'video' : 'audio'];
+    const kind = isImage ? 'image' : isVideo ? 'video' : 'audio';
+    const imageSize = isImage ? await probeImageSize(url) : null;
+    const probedDuration = isImage ? null : await probeMediaElementDuration(url, isVideo);
+    const duration = probedDuration || MEDIA_FALLBACK_DURATION[kind];
  
     return {
       id: `asset-${(folderName || '')}${entry.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
       name: entry.name,
-      type: isVideo ? 'video' : 'audio',
+      type: kind,
+      ...imageSize,
       url: url,
       size: size,
       duration,
-      thumbnail: isVideo ? '🎬' : '🎵',
+      thumbnail: isImage ? '🖼️' : isVideo ? '🎬' : '🎵',
       // Absolute on-disk path (Tauri only) — lets the app re-stream or
       // reveal the file without re-importing it.
       ...(entry.path ? { path: entry.path } : {}),
@@ -807,7 +811,7 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
  
       if (freshUrl) {
         const updatedComponents = (e.components || []).map((c) => {
-          if ((c.type === 'VideoRenderer' || c.type === 'AudioSource') && c.src) {
+          if (['VideoRenderer', 'AudioSource', 'ImageRenderer'].includes(c.type) && c.src) {
             return { ...c, src: freshUrl };
           }
           return c;

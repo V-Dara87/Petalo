@@ -106,7 +106,8 @@ export function cleanTranscript(text) {
 }
 
 function roundMillis(value) {
-  return Math.round(value * 1000) / 1000;
+  // Keep microsecond precision (name kept for history).
+  return Math.round(value * 1e6) / 1e6;
 }
 
 /**

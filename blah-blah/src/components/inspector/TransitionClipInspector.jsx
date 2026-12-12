@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Maximize2, RotateCcw, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Maximize2, Pause, Play, RotateCcw, Scissors, Sparkles } from 'lucide-react';
 import {
   FEATURED_TRANSITIONS,
   ALL_GL_TRANSITIONS,
   getTransitionPreset,
+  renderTransitionPreviewFrame,
   startTransitionPreviewLoop,
 } from '../../engine/glTransitions';
 import { getTransitionClipComponent } from '../../engine/ecs';
@@ -72,17 +73,41 @@ export function TransitionClipInspector({
   const hasCustomGlsl = Boolean(comp?.customGlsl);
  
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [previewPlaying, setPreviewPlaying] = useState(true);
+  const [previewProgress, setPreviewProgress] = useState(0.5);
  
   // Live preview of the chosen shader (same helper the legacy inspector and
   // the gallery use). Params ride in a ref so dragging a slider updates the
   // running loop without tearing the WebGL context down on every change.
   const previewCanvasRef = useRef(null);
+  const progressBarRef = useRef(null);
   const paramsRef = useRef(params);
   paramsRef.current = params;
   useEffect(() => {
     if (!isOpen || !enabled || !previewCanvasRef.current) return undefined;
-    return startTransitionPreviewLoop(previewCanvasRef.current, presetId, () => paramsRef.current);
-  }, [isOpen, enabled, presetId]);
+    if (!previewPlaying) {
+      renderTransitionPreviewFrame(
+        previewCanvasRef.current,
+        presetId,
+        previewProgress,
+        paramsRef.current
+      );
+      if (progressBarRef.current) {
+        progressBarRef.current.style.width = `${Math.round(previewProgress * 100)}%`;
+      }
+      return undefined;
+    }
+    return startTransitionPreviewLoop(
+      previewCanvasRef.current,
+      presetId,
+      () => paramsRef.current,
+      (p) => {
+        if (progressBarRef.current) {
+          progressBarRef.current.style.width = `${Math.round(p * 100)}%`;
+        }
+      }
+    );
+  }, [isOpen, enabled, presetId, previewPlaying, previewProgress, params]);
  
   // Neighbours + spare footage: the numbers behind both the length ceiling
   // and the status line. Edit-time durations come from the probed media
@@ -139,6 +164,46 @@ export function TransitionClipInspector({
   // One status line, in plain words. The three cases are the ones the export
   // dialog also warns about (renderPipeline.js auditTransitionClips), so the
   // inspector and the export never contradict each other.
+  const needsHandles = hasPair && (handles.headBefore <= 0.02 || handles.tailAfter <= 0.02);
+  const canAutoTrim = needsHandles && a.duration > 0.6 && b.duration > 0.6;
+
+  const handleAutoTrimHandles = () => {
+    if (!canAutoTrim) return;
+    const half = Math.min(0.4, (entity.duration || 0.8) / 2, a.duration / 3, b.duration / 3);
+    if (half <= 0.05) return;
+
+    const needTail = handles.tailAfter <= 0.02;
+    const needHead = handles.headBefore <= 0.02;
+
+    const aEnd = (a.startTime || 0) + (a.duration || 0);
+    const newCut = needTail ? Number((aEnd - half).toFixed(3)) : aEnd;
+    const transDur = Number(entity.duration || 0.8);
+
+    if (needTail) {
+      onUpdateEntity(a.id, { duration: Number(((a.duration || 0) - half).toFixed(3)) });
+      onUpdateEntity(entity.id, {
+        startTime: Math.max(0, Number((newCut - transDur / 2).toFixed(3))),
+      });
+    }
+
+    if (needHead || needTail) {
+      const bPatch = {};
+      if (needTail) {
+        bPatch.startTime = newCut;
+      }
+      if (needHead) {
+        bPatch.duration = Number(((b.duration || 0) - half).toFixed(3));
+        bPatch.components = (b.components || []).map((c) => {
+          if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
+            return { ...c, mediaOffset: Number(((c.mediaOffset || 0) + half).toFixed(3)) };
+          }
+          return c;
+        });
+      }
+      onUpdateEntity(b.id, bPatch);
+    }
+  };
+
   let status;
   if (!hasPair) {
     status = {
@@ -149,10 +214,10 @@ export function TransitionClipInspector({
           ? 'No clip ends at this cut. It will be skipped on export.'
           : 'No clip starts at this cut. It will be skipped on export.',
     };
-  } else if (handles.headBefore <= 0.02 || handles.tailAfter <= 0.02) {
+  } else if (needsHandles) {
     status = {
-      tone: 'warn',
-      text: 'One side has no spare footage past the cut, so it holds a single frame during the blend.',
+      tone: 'ok',
+      text: `Blending "${a.name}" into "${b.name}" (edge frame held automatically).`,
     };
   } else {
     status = {
@@ -174,7 +239,18 @@ export function TransitionClipInspector({
         <div className="inspector-card-body transition-inspector-container">
           <div className={`transition-clip-status ${status.tone}`}>
             <StatusIcon size={12} />
-            <span>{status.text}</span>
+            <span style={{ flex: 1 }}>{status.text}</span>
+            {canAutoTrim && (
+              <button
+                type="button"
+                className="transition-clip-inline-btn"
+                onClick={handleAutoTrimHandles}
+                title="Trim 0.4s from each clip around the cut so both sides keep moving during the blend"
+              >
+                <Scissors size={10} style={{ marginRight: 3 }} />
+                Auto-Trim
+              </button>
+            )}
           </div>
  
           <div className="inspector-row">
@@ -193,13 +269,64 @@ export function TransitionClipInspector({
                   <span className="preview-preset-title">{preset.name}</span>
                   <span className="preview-preset-cat">{preset.category}</span>
                 </div>
-                <div className="transition-canvas-wrapper">
+                <div className="transition-canvas-wrapper" style={{ position: 'relative' }}>
                   <canvas
                     ref={previewCanvasRef}
-                    width={160}
-                    height={90}
+                    width={280}
+                    height={158}
                     className="transition-preview-canvas"
+                    style={{ width: '100%', height: 'auto', display: 'block', borderRadius: 4 }}
                   />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="unity-btn unity-btn-secondary btn-xs"
+                    style={{ padding: '2px 6px' }}
+                    onClick={() => setPreviewPlaying((v) => !v)}
+                    title={previewPlaying ? 'Pause preview' : 'Play preview loop'}
+                  >
+                    {previewPlaying ? <Pause size={10} /> : <Play size={10} />}
+                  </button>
+                  <div
+                    style={{
+                      position: 'relative',
+                      flex: 1,
+                      height: 6,
+                      borderRadius: 3,
+                      background: 'rgba(255,255,255,0.12)',
+                      overflow: 'hidden',
+                      cursor: 'pointer',
+                    }}
+                    onPointerDown={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const updateAt = (clientX) => {
+                        const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+                        setPreviewPlaying(false);
+                        setPreviewProgress(pct);
+                      };
+                      updateAt(e.clientX);
+                      const onMove = (me) => updateAt(me.clientX);
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    title="Click or drag to scrub transition progress"
+                  >
+                    <div
+                      ref={progressBarRef}
+                      style={{
+                        height: '100%',
+                        width: '50%',
+                        background: '#38bdf8',
+                        borderRadius: 3,
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  </div>
                 </div>
                 <p className="preview-desc">{preset.description}</p>
               </div>

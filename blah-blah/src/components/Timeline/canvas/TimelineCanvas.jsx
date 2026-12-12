@@ -1,9 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, startTransition, Profiler } from 'react';
 import { perfBegin, perfEnd, perfTime, perfProfilerOnRender } from '../../../utils/perfLog';
-import { Scissors, Copy, ClipboardPaste, ArrowLeftToLine, Unlink, Link2, MessageSquarePlus } from 'lucide-react';
+import { Scissors, Copy, ClipboardPaste, ArrowLeftToLine, Unlink, Link2, MessageSquarePlus, Sparkles } from 'lucide-react';
 import { addNoteAt } from '../../../hooks/notesStore';
 import { DEFAULT_RANGE_SECONDS } from '../../../services/notesCore';
-import { buildTimelineScene, CLIP_ZONES } from '../../../utils/timelineScene';
+import { rippleClipIds, rippleMinDelta } from '../../../utils/rippleMove';
+import { buildTimelineScene, CLIP_ZONES, isPhraseZone } from '../../../utils/timelineScene';
+import { getSubtitleTrack, replaceSubtitleTrack, movePhrase, resizePhrase } from '../../../utils/subtitlePhraseEdit';
 import { readTimelineTheme, drawTimelineScene, waveformRectFor, wantsWaveform, cursorForZone } from './drawTimeline';
 import { bucketsForCard } from './drawWaveform';
 import { getWaveformPeaks } from '../../../utils/audioWaveform';
@@ -12,7 +14,7 @@ import { subscribeThemeChanges } from '../../../services/themeSettings';
 import { usePlaybackStore } from '../../../hooks/PlaybackContext';
 import { applyEdgeAutoScroll } from '../../../utils/timelineAutoScroll';
 import { computeTrimmedOffset } from '../../../utils/mediaOffset';
-import { isVideoEntity, isAudioEntity } from '../../../engine/ecs';
+import { isVideoEntity, isAudioEntity, isTransitionClipEntity } from '../../../engine/ecs';
 import { ContextMenu } from '../../shared/ContextMenu';
 import { hasClipboardClips } from '../../../utils/clipClipboard';
 import { buildGapRemovalUpdates } from '../../../utils/removeGaps';
@@ -172,7 +174,8 @@ function quantiseWindowSec(value) {
  *     (step 2's job), so a move is only ever committed once the pointer has
  *     actually travelled past the 4px threshold — a plain click on a clip
  *     falls through to handlePointerUp's step-2 selection logic unchanged.
- *   - Alt-drag duplicates the pressed clip (`onDuplicateClips`) and parks the
+ *   - Alt-drag ripples (later clips on the track follow). Shift+Alt-drag
+ *     duplicates the pressed clip (`onDuplicateClips`) and parks the
  *     copy on top of the original before dragging it; releasing without ever
  *     moving deletes the still-parked copy again (Alt+click is not a
  *     duplicate).
@@ -331,6 +334,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   onPasteClips,
   onSplitVideoAndAudio,
   onOpenSilenceRemover,
+  onAddTransitionClip,
   // ── Drag & drop onto a lane ───────────────────────────────────────────
   // The same callbacks the DOM path's TrackLane receives. In canvas mode the
   // canvas layer is the topmost surface over the lanes, so a media/asset drop
@@ -828,10 +832,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     const isSelectedMulti = currentSelectedIds.includes(clip.id);
     const ctrlHeldOnDown = event.ctrlKey || event.metaKey;
 
-    // ── Alt/Option + drag = duplicate ────────────────────────────────────
+    // ── Alt + drag = ripple (later clips follow); Shift+Alt + drag = duplicate
+    const isRipple = event.altKey && !event.shiftKey;
     let isAltDuplicate = false;
     let dupIds = [];
-    if (event.altKey && onDuplicateClips) {
+    if (event.altKey && event.shiftKey && onDuplicateClips) {
       const newIds = onDuplicateClips([clip.id]);
       if (!newIds || newIds.length === 0) return;
       isAltDuplicate = true;
@@ -854,6 +859,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
 
     const allSelectedIds = new Set(isAltDuplicate ? dupIds : (isSelectedMulti ? currentSelectedIds : [clip.id]));
     const moveIds = new Set(allSelectedIds);
+    if (isRipple) rippleClipIds(currentClips, clip).forEach((id) => moveIds.add(id));
     let expanded = true;
     while (expanded) {
       expanded = false;
@@ -875,6 +881,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       }));
     const minStartTime = Math.min(...moveOriginals.map((mo) => mo.origStartTime));
     const origTrackIdx = currentTracks.findIndex((t) => t.id === clip.trackId);
+    const minDelta = Math.max(-minStartTime, isRipple ? rippleMinDelta(currentClips, clip, moveIds) : -Infinity);
 
     // ── Ctrl+drag = drag-to-parent ─────────────────────────────────────
     let ctrlParentTargetId = null;
@@ -936,7 +943,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
 
       applyEdgeAutoScroll(moveEvent.clientX, { lanesEl: scrollRef?.current, rulerEl: null, headerWidth: 0, edgeMargin: 60, scrollSpeed: 10 });
 
-      const clampedDeltaTime = Math.max(-minStartTime, deltaTime);
+      const clampedDeltaTime = Math.max(minDelta, deltaTime);
       let rawNewStart = origStartTime + clampedDeltaTime;
 
       let finalNewStart = getSnappedTime(rawNewStart);
@@ -946,12 +953,12 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         finalNewStart = Math.max(0, snappedRight - clip.duration);
       }
 
-      const timeDelta = Math.max(-minStartTime, finalNewStart - origStartTime);
+      const timeDelta = Math.max(minDelta, finalNewStart - origStartTime);
 
       const overHit = hitTestAtClientPoint(moveEvent.clientX, moveEvent.clientY);
       const overTrackId = overHit?.type === 'lane' ? overHit.trackId : overHit?.type === 'clip' ? overHit.item.trackId : null;
       let targetTrackIdx = origTrackIdx;
-      if (overTrackId) {
+      if (overTrackId && !isRipple) { // ripple stays on its own track
         const idx = currentTracks.findIndex((t) => t.id === overTrackId);
         if (idx >= 0) targetTrackIdx = idx;
       }
@@ -1096,7 +1103,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
    */
   const startTrimDrag = useCallback((event, hit, side) => {
     const clip = hit.item.clip;
-    const { pixelsPerSecond: pps } = latestRef.current;
+    const { tracks: currentTracks, clips: currentClips, selectedIds: currentSelectedIds, pixelsPerSecond: pps } = latestRef.current;
     perfBegin('clip trim drag');
     if (!clip || !pps) return;
 
@@ -1106,6 +1113,17 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     const startX = event.clientX;
     const origStartTime = clip.startTime;
     const origDuration = clip.duration;
+
+    // Trimming one clip of a multi-selection trims every selected clip by the
+    // same amount. Transitions and clips on locked tracks are left alone.
+    const isMultiTrim = currentSelectedIds.length > 1 && currentSelectedIds.includes(clip.id);
+    const trimClips = isMultiTrim
+      ? currentClips.filter((c) => c.id === clip.id || (
+        currentSelectedIds.includes(c.id)
+        && !isTransitionClipEntity(c)
+        && !currentTracks.find((tr) => tr.id === c.trackId)?.locked
+      ))
+      : [clip];
 
     let latestTrimEvent = null;
     let trimFrameId = null;
@@ -1121,36 +1139,34 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       const deltaTime = deltaPx / pps;
 
       if (side === 'left') {
-        let newStartTime = Math.max(0, origStartTime + deltaTime);
-        newStartTime = getSnappedTime(newStartTime);
+        // Snap using the dragged clip, then apply that delta to all of them.
+        const delta = getSnappedTime(Math.max(0, origStartTime + deltaTime)) - origStartTime;
 
-        const appliedDeltaTime = newStartTime - origStartTime;
-        const newDuration = origDuration - appliedDeltaTime;
-
-        if (newDuration >= 0.2) {
-          const updatedComps = clip.components?.map((c) => {
-            if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
-              const origOffset = c.mediaOffset || 0;
-              const speed = c.speed || 1;
+        const batchUpdates = trimClips.map((c) => {
+          // Each clip stops on its own at 0s and at the 0.2s minimum length.
+          const maxDelta = Math.max(0, c.duration - 0.2);
+          const appliedDelta = Math.min(maxDelta, Math.max(-c.startTime, delta));
+          const updatedComps = c.components?.map((comp) => {
+            if (comp.type === 'VideoRenderer' || comp.type === 'AudioSource') {
               return {
-                ...c,
-                mediaOffset: computeTrimmedOffset(origOffset, appliedDeltaTime, speed),
+                ...comp,
+                mediaOffset: computeTrimmedOffset(comp.mediaOffset || 0, appliedDelta, comp.speed || 1),
               };
             }
-            return c;
+            return comp;
           });
-          // Preview only — committed once on release (see onUp below).
-          perfTime('drag: preview trim', () => {
-            setDragPreview([{
-              id: clip.id,
-              updates: {
-                startTime: newStartTime,
-                duration: newDuration,
-                components: updatedComps || clip.components,
-              },
-            }]);
-          });
-        }
+          return {
+            id: c.id,
+            updates: {
+              startTime: c.startTime + appliedDelta,
+              duration: c.duration - appliedDelta,
+              components: updatedComps || c.components,
+            },
+          };
+        });
+
+        // Preview only — committed once on release (see onUp below).
+        perfTime('drag: preview trim', () => setDragPreview(batchUpdates));
       } else {
         let rawNewDuration = Math.max(0.2, origDuration + deltaTime);
 
@@ -1160,8 +1176,12 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           rawNewDuration = Math.max(0.2, snappedEnd - origStartTime);
         }
 
+        const delta = rawNewDuration - origDuration;
         perfTime('drag: preview trim', () => {
-          setDragPreview([{ id: clip.id, updates: { duration: rawNewDuration } }]);
+          setDragPreview(trimClips.map((c) => ({
+            id: c.id,
+            updates: { duration: Math.max(0.2, c.duration + delta) },
+          })));
         });
       }
     };
@@ -1202,13 +1222,162 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       // One commit per trim gesture, same rules as the move drag: the batch is
       // a transition, the preview stays until the committed scene renders, and
       // the selection change batches with the commit.
+      const batch = dragPreviewUpdates(getDragPreview(), trimClips);
+      dragActiveRef.current = false;
+      setTimelineDragging(false);
+      if (!isMultiTrim) onSelectClip?.(clip.id); // keep a multi-selection as-is
+      if (batch.length > 0) {
+        holdPreviewUntilNextScene();
+        perfTime('drag: commit trim (onUpdateClip)', () => {
+          startTransition(() => {
+            // One batch call = one Undo step for all trimmed clips.
+            if (onUpdateClips) onUpdateClips(batch);
+            else batch.forEach((u) => onUpdateClip?.(u.id, u.updates));
+          });
+        });
+      } else {
+        clearDragPreview();
+      }
+      perfEnd();
+      removeTrimListeners();
+    };
+
+    dragActiveRef.current = true;
+    setTimelineDragging(true);
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('keydown', onKeyDown);
+  }, [scrollRef, getSnappedTime, onSelectClip, onUpdateClip, onUpdateClips]);
+
+  /**
+   * Begin a subtitle phrase drag from a PHRASE_BODY / PHRASE_TRIM_* press.
+   * `kind` is 'move', 'left' or 'right'. Phrase times are entity-LOCAL, so the
+   * pointer's timeline time is converted with the clip's own startTime. The
+   * pending phrases live in the drag preview (no React state, no scene
+   * rebuild) and are committed ONCE on release as a single `components`
+   * update, i.e. one Undo step.
+   *
+   * Only the grabbed phrase changes by default; hold Alt to ripple (later
+   * phrases follow). Snaps to the project's snapping points and to the edges of
+   * the other phrases in the same clip. Esc cancels.
+   */
+  const startPhraseDrag = useCallback((event, hit, kind) => {
+    const clip = hit.item.clip;
+    const { pixelsPerSecond: pps } = latestRef.current;
+    if (!clip || !pps) return;
+    const track = getSubtitleTrack(clip);
+    const phrase = track?.phrases?.find((p) => p.id === hit.phraseId);
+    if (!track || !phrase) return;
+    perfBegin('subtitle phrase drag');
+
+    const startX = event.clientX;
+    const clipStart = clip.startTime;
+    const clipDuration = clip.duration;
+    const origStart = phrase.startTime;
+    const origEnd = phrase.endTime;
+    const phraseSpan = origEnd - origStart;
+
+    // Other phrases' edges, in timeline time, as extra snap targets.
+    const neighbourEdges = [];
+    for (const p of track.phrases) {
+      if (p.id === phrase.id) continue;
+      neighbourEdges.push(clipStart + p.startTime, clipStart + p.endTime);
+    }
+    const snapTime = (absTime) => {
+      const threshold = 10 / pps;
+      let best = null;
+      let bestDist = threshold;
+      for (const edge of neighbourEdges) {
+        const dist = Math.abs(edge - absTime);
+        if (dist < bestDist) { bestDist = dist; best = edge; }
+      }
+      return best !== null ? best : getSnappedTime(absTime);
+    };
+
+    let latestPhraseEvent = null;
+    let phraseFrameId = null;
+
+    const processPhraseDrag = (final = false) => {
+      phraseFrameId = null;
+      const moveEvent = latestPhraseEvent;
+      if (!moveEvent) return;
+
+      applyEdgeAutoScroll(moveEvent.clientX, { lanesEl: scrollRef?.current, rulerEl: null, headerWidth: 0, edgeMargin: 60, scrollSpeed: 8 });
+
+      const ripple = moveEvent.altKey;
+      const deltaTime = (moveEvent.clientX - startX) / pps;
+      let next = null;
+
+      if (kind === 'move') {
+        const rawAbs = clipStart + origStart + deltaTime;
+        // Snap whichever edge (start or end) is nearer to a snap target.
+        const snappedStart = snapTime(rawAbs);
+        const snappedEnd = snapTime(rawAbs + phraseSpan) - phraseSpan;
+        const abs = Math.abs(snappedStart - rawAbs) <= Math.abs(snappedEnd - rawAbs) ? snappedStart : snappedEnd;
+        next = movePhrase(track, phrase.id, abs - clipStart, { ripple, clipDuration, words: final });
+      } else if (kind === 'left') {
+        const abs = snapTime(clipStart + origStart + deltaTime);
+        next = resizePhrase(track, phrase.id, 'left', abs - clipStart, { ripple, clipDuration, words: final });
+      } else {
+        const abs = snapTime(clipStart + origEnd + deltaTime);
+        next = resizePhrase(track, phrase.id, 'right', abs - clipStart, { ripple, clipDuration, words: final });
+      }
+
+      if (next) {
+        perfTime('drag: preview phrase', () => {
+          setDragPreview([{ id: clip.id, updates: { components: replaceSubtitleTrack(clip.components, next) } }]);
+        });
+      } else {
+        clearDragPreview();
+      }
+    };
+
+    const onMove = (moveEvent) => {
+      latestPhraseEvent = moveEvent;
+      if (phraseFrameId == null) {
+        phraseFrameId = requestAnimationFrame(() => processPhraseDrag(false));
+      }
+    };
+
+    const removePhraseListeners = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+
+    const onKeyDown = (keyEvent) => {
+      if (keyEvent.key !== 'Escape') return;
+      keyEvent.preventDefault();
+      if (phraseFrameId != null) {
+        cancelAnimationFrame(phraseFrameId);
+        phraseFrameId = null;
+      }
+      dragActiveRef.current = false;
+      clearDragPreview();
+      setTimelineDragging(false);
+      removePhraseListeners();
+      perfEnd();
+    };
+
+    const onUp = () => {
+      if (phraseFrameId != null) {
+        cancelAnimationFrame(phraseFrameId);
+        phraseFrameId = null;
+      }
+      if (latestPhraseEvent) {
+        processPhraseDrag(true);
+      }
+      // One commit per gesture, same rules as the trim drag: the batch is a
+      // transition, the preview stays until the committed scene renders.
       const batch = dragPreviewUpdates(getDragPreview(), [clip]);
       dragActiveRef.current = false;
       setTimelineDragging(false);
       onSelectClip?.(clip.id);
       if (batch.length > 0) {
         holdPreviewUntilNextScene();
-        perfTime('drag: commit trim (onUpdateClip)', () => {
+        perfTime('drag: commit phrase (onUpdateClip)', () => {
           startTransition(() => {
             batch.forEach((u) => onUpdateClip?.(u.id, u.updates));
           });
@@ -1217,7 +1386,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         clearDragPreview();
       }
       perfEnd();
-      removeTrimListeners();
+      removePhraseListeners();
     };
 
     dragActiveRef.current = true;
@@ -1426,6 +1595,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startTransitionEdgeDrag(event, press.hit, zone === CLIP_ZONES.TRANSITION_EDGE_LEFT ? 'start' : 'end');
           return;
         }
+        if (isPhraseZone(zone)) {
+          pressRef.current = null;
+          startPhraseDrag(event, press.hit, zone === CLIP_ZONES.PHRASE_TRIM_LEFT ? 'left' : zone === CLIP_ZONES.PHRASE_TRIM_RIGHT ? 'right' : 'move');
+          return;
+        }
         if (zone === CLIP_ZONES.PICKWHIP) {
           pressRef.current = null;
           startPickwhipDrag(event, press.hit);
@@ -1456,16 +1630,23 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     // (it has none), so it never matched: every pointer move over a clip or an empty
     // lane bumped hoverVersion, re-rendered this component and re-ran the draw effect
     // - hundreds of times per second, and the "Maximum update depth exceeded" error.
-    const nextHover = hit && hit.type === 'clip' ? { clipId: hit.clipId, zone: hit.zone } : null;
+    const nextHover = hit && hit.type === 'clip' ? { clipId: hit.clipId, zone: hit.zone, phraseId: hit.phraseId ?? null } : null;
     const prevHover = hoverRef.current;
+    // Moving between phrase blocks (or phrase zones) of one clip only changes
+    // which block is highlighted: update the ref and redraw directly, without a
+    // React state bump (which re-rendered this whole component per block).
+    const sameZoneClass = (a, b) => a === b || (isPhraseZone(a) && isPhraseZone(b));
     const hoverChanged = nextHover
-      ? !prevHover || prevHover.clipId !== nextHover.clipId || prevHover.zone !== nextHover.zone
+      ? !prevHover || prevHover.clipId !== nextHover.clipId || !sameZoneClass(prevHover.zone, nextHover.zone)
       : prevHover !== null;
     if (hoverChanged) {
       hoverRef.current = nextHover;
       setHoverVersion((v) => v + 1);
+    } else if (nextHover && prevHover.phraseId !== nextHover.phraseId) {
+      hoverRef.current = nextHover;
+      schedule();
     }
-  }, [hitTestAtClientPoint, startMoveDrag, startTrimDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [hitTestAtClientPoint, schedule, startMoveDrag, startTrimDrag, startPhraseDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
   const handlePointerLeave = useCallback((event) => {
     if (lassoDragRef.current) return;
@@ -1492,6 +1673,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startTransitionEdgeDrag(event, press.hit, zone === CLIP_ZONES.TRANSITION_EDGE_LEFT ? 'start' : 'end');
         } else if (zone === CLIP_ZONES.PICKWHIP) {
           startPickwhipDrag(event, press.hit);
+        } else if (isPhraseZone(zone)) {
+          startPhraseDrag(event, press.hit, zone === CLIP_ZONES.PHRASE_TRIM_LEFT ? 'left' : zone === CLIP_ZONES.PHRASE_TRIM_RIGHT ? 'right' : 'move');
         }
       }
     }
@@ -1506,7 +1689,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       hoverRef.current = null;
       setHoverVersion((v) => v + 1);
     }
-  }, [startMoveDrag, startTrimDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [startMoveDrag, startTrimDrag, startPhraseDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
  
   /**
@@ -1757,7 +1940,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     // territory, and — for the BODY zone specifically — step 4's
     // move/Alt-duplicate/Ctrl-parent territory. Either way, never a lasso.
     if (hit?.type === 'clip') {
-      if (event.altKey && hit.zone !== CLIP_ZONES.BODY) return; // Alt only means something on BODY.
+      // Alt only means something on BODY (ripple / duplicate) and on a phrase block (ripple).
+      if (event.altKey && hit.zone !== CLIP_ZONES.BODY && !isPhraseZone(hit.zone)) return;
       pressRef.current = { clientX: event.clientX, clientY: event.clientY, hit };
       return;
     }
@@ -2004,6 +2188,18 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             <span className="ctx-menu-label"><ClipboardPaste size={12} /> Paste</span>
             <span className="ctx-menu-hint">Ctrl+V</span>
           </button>
+          {onAddTransitionClip && (
+            <button
+              className="ctx-menu-item ctx-menu-row"
+              onClick={() => {
+                const { trackId, time } = laneMenu;
+                closeLaneMenu();
+                onAddTransitionClip(trackId, time, { preset: 'crossfade' });
+              }}
+            >
+              <span className="ctx-menu-label"><Sparkles size={12} style={{ color: '#fbbf24' }} /> Add Transition Here</span>
+            </button>
+          )}
           <div className="ctx-menu-divider" />
           <button className="ctx-menu-item ctx-menu-row" onClick={() => handleLaneAddNote(false)}>
             <span className="ctx-menu-label"><MessageSquarePlus size={12} /> Add Note Here</span>
@@ -2063,6 +2259,87 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             <button className="ctx-menu-item" onClick={() => { closeCtxMenu(); onOpenSilenceRemover(ctxClip.id); }}>
               <Scissors size={12} /> Cut Silence...
             </button>
+          )}
+          {onAddTransitionClip && !ctxIsLocked && isVideoEntity(ctxClip) && !isTransitionClipEntity(ctxClip) && (
+            <>
+              <button
+                className="ctx-menu-item"
+                onClick={() => {
+                  const tId = ctxClip.trackId;
+                  const tStart = Number(ctxClip.startTime) || 0;
+                  closeCtxMenu();
+                  onAddTransitionClip(tId, tStart, { preset: 'crossfade' });
+                }}
+              >
+                <Sparkles size={12} style={{ color: '#fbbf24' }} /> Add Transition at Start
+              </button>
+              <button
+                className="ctx-menu-item"
+                onClick={() => {
+                  const tId = ctxClip.trackId;
+                  const tEnd = (Number(ctxClip.startTime) || 0) + (Number(ctxClip.duration) || 0);
+                  closeCtxMenu();
+                  onAddTransitionClip(tId, tEnd, { preset: 'crossfade' });
+                }}
+              >
+                <Sparkles size={12} style={{ color: '#fbbf24' }} /> Add Transition at End
+              </button>
+            </>
+          )}
+          {!ctxIsLocked && isTransitionClipEntity(ctxClip) && onUpdateClip && (
+            <>
+              <div className="ctx-menu-divider" />
+              <div style={{ padding: '3px 8px', fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>
+                Preset
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '2px 8px 6px' }}>
+                {[
+                  { id: 'crossfade', label: 'Fade' },
+                  { id: 'directionalWipe', label: 'Wipe' },
+                  { id: 'crossZoom', label: 'Zoom' },
+                  { id: 'glitchMemories', label: 'Glitch' },
+                  { id: 'filmBurn', label: 'Burn' },
+                ].map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="unity-btn unity-btn-secondary btn-xs"
+                    style={{ fontSize: 10, padding: '2px 6px' }}
+                    onClick={() => {
+                      onUpdateClip(ctxClip.id, {
+                        components: (ctxClip.components || []).map((c) =>
+                          c.type === 'TransitionClipComponent' ? { ...c, preset: p.id } : c
+                        ),
+                      });
+                      closeCtxMenu();
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div style={{ padding: '2px 8px', fontSize: 10, color: '#94a3b8', fontWeight: 600 }}>
+                Duration
+              </div>
+              <div style={{ display: 'flex', gap: 4, padding: '2px 8px 6px' }}>
+                {[0.4, 0.8, 1.2, 2.0].map((dur) => (
+                  <button
+                    key={dur}
+                    type="button"
+                    className="unity-btn unity-btn-secondary btn-xs"
+                    style={{ fontSize: 10, padding: '2px 6px' }}
+                    onClick={() => {
+                      const center = (Number(ctxClip.startTime) || 0) + (Number(ctxClip.duration) || 0) / 2;
+                      const nextStart = Math.max(0, Number((center - dur / 2).toFixed(3)));
+                      onUpdateClip(ctxClip.id, { startTime: nextStart, duration: dur });
+                      closeCtxMenu();
+                    }}
+                  >
+                    {dur}s
+                  </button>
+                ))}
+              </div>
+            </>
           )}
           {!ctxIsLocked && ctxClip.parentId && (
             <button className="ctx-menu-item" onClick={handleCtxUnlinkParent}>

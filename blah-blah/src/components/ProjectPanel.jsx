@@ -609,14 +609,14 @@ export const ProjectPanel = memo(function ProjectPanel({
         ref={fileInputRef}
         style={{ display: 'none' }}
         multiple
-        accept="video/*,audio/*"
+        accept="video/*,audio/*,image/*"
         onChange={(e) => handleFileUpload(e.target.files)}
       />
       <input
         type="file"
         ref={replaceFileInputRef}
         style={{ display: 'none' }}
-        accept="video/*,audio/*"
+        accept="video/*,audio/*,image/*"
         onChange={handleReplaceFile}
       />
  

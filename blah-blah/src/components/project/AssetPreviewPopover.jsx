@@ -46,6 +46,17 @@ export function AssetPreviewPopover({ x, y, kind, item }) {
 }
  
 function MediaPreview({ asset }) {
+  if (asset?.type === 'image') {
+    return (
+      <>
+        <div className="asset-preview-head">
+          <span className="asset-preview-title">{asset.name}</span>
+        </div>
+        <img className="asset-preview-media" src={asset.url} alt={asset.name} />
+        <div className="asset-preview-meta">Image · {asset.width}×{asset.height}</div>
+      </>
+    );
+  }
   if (asset?.type === 'video') {
     return (
       <>

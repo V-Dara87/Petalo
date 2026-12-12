@@ -71,7 +71,7 @@ export function getDrawnLayerKind(entity) {
   if (isVideoEntity(entity)) return LAYER_KIND_FLAT;
   if (isAudioEntity(entity)) return null;
 
-  if (comps.some((c) => c.type === 'TextRenderer')) return LAYER_KIND_FLAT;
+  if (comps.some((c) => c.type === 'TextRenderer' || c.type === 'ImageRenderer')) return LAYER_KIND_FLAT;
   if (comps.some((c) => isScriptComponent(c) && c.enabled !== false)) return LAYER_KIND_FLAT;
 
   return null;

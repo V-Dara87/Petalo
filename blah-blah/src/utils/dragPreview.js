@@ -251,6 +251,9 @@ function previewGeometry(entry, lane, row, pps) {
     duration,
     endTime: startTime + duration,
     trackId: entry.trackId || item.trackId,
+    // A phrase edit previews its new components (SubtitleTrack.phrases) on the
+    // card without touching the committed scene; drawTimeline reads this.
+    previewComponents: entry.updates?.components || null,
     x: startTime * pps,
     width,
     y: rowY + CLIP_TOP_INSET + (isTransition ? 0 : laneIndex * height),

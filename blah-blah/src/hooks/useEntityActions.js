@@ -10,6 +10,7 @@ import {
 import { planTransitionPlacement, buildMediaDurationsFromAssets, TRANSITION_DEFAULT_DURATION } from '../engine/renderPipeline';
 import { detectScriptKind, extractScriptProps } from '../engine/scriptRunner';
 import { computeTrimmedOffset } from '../utils/mediaOffset';
+import { splitSubtitleTrack } from '../utils/subtitlePhraseEdit';
 import { applyClipOverlapPolicy } from '../utils/overlapPolicy';
 import { getClipOverlapMode } from '../services/editorSettings';
 import { showNotice } from '../utils/notice';
@@ -459,6 +460,16 @@ export function useEntityActions({
       const part2Start = start + part1Dur;
       const part2Dur = end - part2Start;
  
+      // SubtitleTrack phrase times are entity-LOCAL (0 = this clip's start), so
+      // each half needs its own phrases: the first keeps everything before the
+      // cut, the second gets the rest re-based to its own 0. Copying the whole
+      // list into both halves made the second half replay the subtitles from
+      // the beginning.
+      const subtitleTrack = target.components?.find(c => c.type === 'SubtitleTrack');
+      const [subtitleFirst, subtitleSecond] = subtitleTrack
+        ? splitSubtitleTrack(subtitleTrack, part1Dur)
+        : [null, null];
+ 
       // part1Dur is a TIMELINE delta; scale by each component's own speed
       // to get the correct SOURCE-time mediaOffset for the second half.
       const part2Components = target.components?.map(c => {
@@ -467,10 +478,14 @@ export function useEntityActions({
           const speed = c.speed || 1;
           return { ...c, mediaOffset: computeTrimmedOffset(origOffset, part1Dur, speed) };
         }
+        if (c.type === 'SubtitleTrack' && subtitleSecond) return subtitleSecond;
         return JSON.parse(JSON.stringify(c));
       }) || [];
  
       const part1 = { ...target, name: `${target.name}_001`, duration: part1Dur };
+      if (subtitleFirst) {
+        part1.components = target.components.map(c => (c.type === 'SubtitleTrack' ? subtitleFirst : c));
+      }
       const newId = `go-${crypto.randomUUID()}`;
       parentPart2Map.set(target.id, newId);
       const part2 = {
@@ -826,7 +841,7 @@ export function useEntityActions({
     }
 
     if (!plan) {
-      alert(firstFailure?.message
+      showNotice(firstFailure?.message
         || 'A transition needs two video clips that touch on the same track. Place the clips back to back first.');
       return null;
     }
@@ -844,9 +859,9 @@ export function useEntityActions({
     // Tell the user when we had to shorten it, or when there is nothing to
     // borrow, so a 0.4s transition never looks like a bug.
     if (plan.noHandles) {
-      alert('Added a short transition. These clips have no spare footage past their cut, so each side will hold its first/last frame during the blend.');
+      showNotice('Added a short transition. These clips have no spare footage past their cut, so each side will hold its first/last frame during the blend.');
     } else if (plan.clamped) {
-      alert(`Transition shortened to ${plan.duration.toFixed(2)}s, the most the spare footage around this cut allows.`);
+      showNotice(`Transition shortened to ${plan.duration.toFixed(2)}s, the most the spare footage around this cut allows.`);
     }
     return clip.id;
   }, [entities, tracks, mediaAssets, selectedEntityId, setEntities, setSelectedEntityId, getPlaybackTime]);
@@ -1095,6 +1110,28 @@ export function useEntityActions({
     const duration = asset.duration || 8;
     const finalStartTime = startTime ?? getPlaybackTime();
  
+    if (asset.type === 'image') {
+      // Start at natural size, shrunk to fit 1280x720; scale with the gizmo.
+      const w = asset.width || 640;
+      const h = asset.height || 360;
+      const fit = Math.min(1, 1280 / w, 720 / h);
+      const imageGO = createGameObject({
+        name: clipName,
+        trackId: targetTrackId,
+        startTime: finalStartTime,
+        duration,
+        type: 'image',
+        src: asset.url,
+        components: [
+          createDefaultTransform({ x: 0, y: 0 }),
+          { type: 'ImageRenderer', src: asset.url, width: Math.round(w * fit), height: Math.round(h * fit) },
+        ],
+      });
+      setEntities((prev) => [...prev, imageGO]);
+      setSelectedEntityId(imageGO.id);
+      return;
+    }
+
     if (asset.type !== 'audio') {
       const targetIdx = tracks.findIndex((t) => t.id === targetTrackId);
       let audioTrackId = targetTrackId;

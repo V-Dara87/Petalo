@@ -89,7 +89,8 @@ export function useExplorerFilters({
           (m) =>
             (m.name || '').toLowerCase().includes(query) &&
             ((mediaTypeFilter.video && m.type === 'video') ||
-              (mediaTypeFilter.audio && m.type === 'audio'))
+              (mediaTypeFilter.audio && m.type === 'audio') ||
+              m.type === 'image')
         )
       ),
     [mediaAssets, query, mediaTypeFilter, sortList]

@@ -4,7 +4,7 @@ import {
   deleteMediaFileFromFolder,
   moveMediaFileOnDisk,
 } from '../services/projectFileSystem';
-import { probeFileDuration, MEDIA_FALLBACK_DURATION, detectMediaKind } from '../services/mediaImport';
+import { probeFileDuration, MEDIA_FALLBACK_DURATION, detectMediaKind, probeImageSize } from '../services/mediaImport';
 import { isTauri } from '../services/tauriFsAdapter';
 import {
   setPeakProjectDirectory,
@@ -202,16 +202,20 @@ export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}
     // solely on newFile.type mis-detects (or, in importMediaFiles' case,
     // outright rejects) files like .wav when the platform doesn't report
     // a MIME type. detectMediaKind falls back to the extension.
-    const isVideo = detectMediaKind(newFile) === 'video';
-    const duration = (await probeFileDuration(newFile, isVideo)) || MEDIA_FALLBACK_DURATION[isVideo ? 'video' : 'audio'];
+    const kind = detectMediaKind(newFile) || 'audio';
  
     const replacementUrl = URL.createObjectURL(newFile);
+    const imageSize = kind === 'image' ? await probeImageSize(replacementUrl) : null;
+    const duration = imageSize
+      ? MEDIA_FALLBACK_DURATION.image
+      : (await probeFileDuration(newFile, kind === 'video')) || MEDIA_FALLBACK_DURATION[kind];
     setMediaAssets(prev => prev.map(a => a.id === assetId ? {
       ...a,
       url: replacementUrl,
       size: newFile.size,
       duration,
-      type: isVideo ? 'video' : 'audio',
+      type: kind,
+      ...imageSize,
     } : a));
     // The previous file's blob URL is no longer displayed. Defer the revoke so
     // React has committed the replacement before the old URL goes away.
@@ -224,7 +228,7 @@ export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}
       const savedPath = await saveMediaFileToFolder(projectFolderHandle, newFile, asset.folder || null, asset.name).catch(() => null);
       if (savedPath) {
         const { convertFileSrc } = await import('@tauri-apps/api/core');
-        const replaced = { ...asset, url: convertFileSrc(savedPath), path: savedPath };
+        const replaced = { ...asset, type: kind, ...imageSize, duration, size: newFile.size, url: convertFileSrc(savedPath), path: savedPath };
         setMediaAssets(prev => prev.map(a => a.id === assetId ? replaced : a));
         // The temporary blob URL is replaced by the asset:// URL above.
         setTimeout(() => revokeBlobUrl(replacementUrl), 1000);

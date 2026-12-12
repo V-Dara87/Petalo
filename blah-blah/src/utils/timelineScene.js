@@ -56,6 +56,7 @@ import {
 import { findTransitionNeighbours } from '../engine/renderPipeline.js';
 import { getTransitionClipComponent } from '../engine/ecs.js';
 import { getTransitionPreset } from '../engine/glTransitions.js';
+import { getSubtitleTrack } from './subtitlePhraseEdit.js';
 
 /** Top margin inside a row, matching `.timeline-clip-card`'s `top: 5px`. */
 export const CLIP_TOP_INSET = 5;
@@ -63,8 +64,12 @@ export const CLIP_TOP_INSET = 5;
 export const CLIP_VERTICAL_MARGIN = 10;
 /** Narrowest a card may be drawn, matching ClipItem's `Math.max(16, ...)`. */
 export const MIN_CLIP_WIDTH_PX = 16;
-/** Width of the DOM trim handles (`.clip-trim-handle`), reused for hit zones. */
-export const TRIM_HANDLE_WIDTH_PX = 7;
+/** Width of a card's left/right trim zone (wide, so edges are easy to grab). */
+export const TRIM_HANDLE_WIDTH_PX = 14;
+/** Trim zone for a card of this width: capped so short cards keep a draggable middle. */
+export function trimZoneWidth(cardWidth) {
+  return Math.min(TRIM_HANDLE_WIDTH_PX, cardWidth / 3);
+}
 /** Click target size of the card's pickwhip/link button. */
 export const PICKWHIP_SIZE_PX = 16;
 /**
@@ -73,6 +78,20 @@ export const PICKWHIP_SIZE_PX = 16;
  * DOM path's own hit box exactly.
  */
 export const MIN_TRANSITION_WIDTH_PX = 12;
+/**
+ * Subtitle phrase strip. A clip that carries a SubtitleTrack draws its phrases
+ * as small blocks in a strip along the bottom of the card. The strip starts
+ * below the title row (and the pickwhip button, which owns the card's top-right
+ * 18px) and only exists on cards tall enough to hold it, so a collapsed track
+ * simply shows the plain card.
+ */
+export const SUBTITLE_STRIP_TOP_PX = 20;
+export const SUBTITLE_STRIP_BOTTOM_PX = 4;
+export const SUBTITLE_STRIP_MIN_CARD_HEIGHT_PX = 40;
+/** Narrowest a phrase block is drawn/hit, so a very short phrase stays grabbable. */
+export const MIN_PHRASE_WIDTH_PX = 4;
+/** Width of a phrase block's left/right trim zone. */
+export const PHRASE_TRIM_HANDLE_PX = 10;
 /** Hit zones a clip card can report. */
 export const CLIP_ZONES = Object.freeze({
   BODY: 'body',
@@ -81,12 +100,77 @@ export const CLIP_ZONES = Object.freeze({
   PICKWHIP: 'pickwhip',
   TRANSITION_EDGE_LEFT: 'transition-edge-left',
   TRANSITION_EDGE_RIGHT: 'transition-edge-right',
+  PHRASE_BODY: 'phrase-body',
+  PHRASE_TRIM_LEFT: 'phrase-trim-left',
+  PHRASE_TRIM_RIGHT: 'phrase-trim-right',
 });
+
+/** True for the three zones that belong to a subtitle phrase block. */
+export function isPhraseZone(zone) {
+  return zone === CLIP_ZONES.PHRASE_BODY
+    || zone === CLIP_ZONES.PHRASE_TRIM_LEFT
+    || zone === CLIP_ZONES.PHRASE_TRIM_RIGHT;
+}
+
+/** The strip's rectangle (content space) on a card, or null if it has none. */
+export function subtitleStripRect(item) {
+  if (!item || item.kind === 'transition') return null;
+  if (!(item.height >= SUBTITLE_STRIP_MIN_CARD_HEIGHT_PX)) return null;
+  return {
+    x: item.x,
+    y: item.y + SUBTITLE_STRIP_TOP_PX,
+    width: item.width,
+    height: item.height - SUBTITLE_STRIP_TOP_PX - SUBTITLE_STRIP_BOTTOM_PX,
+  };
+}
+
+/** One phrase's block in content space: its x is the card's x plus its LOCAL time. */
+export function phraseBox(item, phrase, pps) {
+  const strip = subtitleStripRect(item);
+  if (!strip) return null;
+  const start = Number(phrase.startTime) || 0;
+  const end = Number(phrase.endTime) || start;
+  return {
+    x: item.x + start * pps,
+    y: strip.y,
+    width: Math.max(MIN_PHRASE_WIDTH_PX, (end - start) * pps),
+    height: strip.height,
+  };
+}
+
+/**
+ * Which phrase block (and zone) is at this content-space point on this card,
+ * or null. Points within the card's own trim handles are ignored so the clip's
+ * edge trim stays reachable.
+ */
+export function hitTestPhrase(item, x, y, pps) {
+  const phrases = item?.subtitlePhrases;
+  if (!phrases || phrases.length === 0) return null;
+  const strip = subtitleStripRect(item);
+  if (!strip) return null;
+  if (y < strip.y || y > strip.y + strip.height) return null;
+  const clipEdge = trimZoneWidth(item.width);
+  if (x <= item.x + clipEdge || x >= item.x + item.width - clipEdge) return null;
+
+  // Later phrases are drawn on top, so test from the end.
+  for (let i = phrases.length - 1; i >= 0; i--) {
+    const phrase = phrases[i];
+    const box = phraseBox(item, phrase, pps);
+    if (!box || x < box.x || x > box.x + box.width) continue;
+    const edge = Math.min(PHRASE_TRIM_HANDLE_PX, box.width / 3);
+    let zone = CLIP_ZONES.PHRASE_BODY;
+    if (x <= box.x + edge) zone = CLIP_ZONES.PHRASE_TRIM_LEFT;
+    else if (x >= box.x + box.width - edge) zone = CLIP_ZONES.PHRASE_TRIM_RIGHT;
+    return { phrase, zone, box };
+  }
+  return null;
+}
 
 /** Drag/resize cursors per zone — one definition, used by the canvas component. */
 export function cursorForZone(zone) {
   if (zone === CLIP_ZONES.TRIM_LEFT || zone === CLIP_ZONES.TRIM_RIGHT) return 'col-resize';
   if (zone === CLIP_ZONES.TRANSITION_EDGE_LEFT || zone === CLIP_ZONES.TRANSITION_EDGE_RIGHT) return 'col-resize';
+  if (zone === CLIP_ZONES.PHRASE_TRIM_LEFT || zone === CLIP_ZONES.PHRASE_TRIM_RIGHT) return 'col-resize';
   if (zone === CLIP_ZONES.PICKWHIP) return 'grab';
   return 'grab';
 }
@@ -280,6 +364,13 @@ export function buildTimelineScene({
         audioEndSec: duration > 0 ? mediaOffset + duration * audioSpeedFor(media.comp, media.localTransformSpeed, clip.parentId, clipById) : mediaOffset,
       };
 
+      // Phrases for the on-card strip (see subtitleStripRect). Sorted copy, so
+      // drawing and hit testing can rely on start order.
+      const subtitleTrack = isTransition ? null : getSubtitleTrack(clip);
+      if (subtitleTrack?.phrases?.length > 0 && subtitleStripRect(item)) {
+        item.subtitlePhrases = [...subtitleTrack.phrases].sort((a, b) => a.startTime - b.startTime);
+      }
+
       if (isTransition) {
         // Preset label + orphan warning, matching TransitionClipItem.jsx: an
         // orphan sits on no real cut (a neighbour was moved or trimmed away),
@@ -409,17 +500,33 @@ export function buildTimelineScene({
       if (x < item.x || x > item.x + item.width) continue;
       if (y < boxTop || y > boxBottom) continue;
 
+      // A phrase block inside a subtitle clip's strip wins over the card body.
+      if (item.kind !== 'transition' && !item.isLocked && item.subtitlePhrases) {
+        const phraseHit = hitTestPhrase(item, x, y, pps);
+        if (phraseHit) {
+          return {
+            type: 'clip',
+            item,
+            clipId: item.id,
+            zone: phraseHit.zone,
+            phraseId: phraseHit.phrase.id,
+            phrase: phraseHit.phrase,
+            clip: item.clip,
+          };
+        }
+      }
+
       let zone = CLIP_ZONES.BODY;
       if (item.kind === 'transition') {
-        if (x <= item.x + TRIM_HANDLE_WIDTH_PX) zone = CLIP_ZONES.TRANSITION_EDGE_LEFT;
-        else if (x >= item.x + item.width - TRIM_HANDLE_WIDTH_PX) zone = CLIP_ZONES.TRANSITION_EDGE_RIGHT;
+        if (x <= item.x + trimZoneWidth(item.width)) zone = CLIP_ZONES.TRANSITION_EDGE_LEFT;
+        else if (x >= item.x + item.width - trimZoneWidth(item.width)) zone = CLIP_ZONES.TRANSITION_EDGE_RIGHT;
       } else if (!item.isLocked) {
         const pickwhipLeft = item.x + item.width - PICKWHIP_SIZE_PX - 2;
         if (y <= boxTop + PICKWHIP_SIZE_PX + 2 && x >= pickwhipLeft) {
           zone = CLIP_ZONES.PICKWHIP;
-        } else if (x <= item.x + TRIM_HANDLE_WIDTH_PX) {
+        } else if (x <= item.x + trimZoneWidth(item.width)) {
           zone = CLIP_ZONES.TRIM_LEFT;
-        } else if (x >= item.x + item.width - TRIM_HANDLE_WIDTH_PX) {
+        } else if (x >= item.x + item.width - trimZoneWidth(item.width)) {
           zone = CLIP_ZONES.TRIM_RIGHT;
         }
       }

@@ -342,9 +342,9 @@ export function App() {
           changed = true;
         }
         const comps = e.components;
-        if (comps && comps.some((c) => (c.type === 'VideoRenderer' || c.type === 'AudioSource') && c.src === oldUrl)) {
+        if (comps && comps.some((c) => ['VideoRenderer', 'AudioSource', 'ImageRenderer'].includes(c.type) && c.src === oldUrl)) {
           nextEntity.components = comps.map((c) =>
-            (c.type === 'VideoRenderer' || c.type === 'AudioSource') && c.src === oldUrl
+            ['VideoRenderer', 'AudioSource', 'ImageRenderer'].includes(c.type) && c.src === oldUrl
               ? { ...c, src: newUrl }
               : c
           );

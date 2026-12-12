@@ -53,7 +53,66 @@ function useStableShallow(next) {
   }
   return ref.current;
 }
- 
+
+/** True for clips that carry audio we can analyse. */
+function isMediaClip(e) {
+  return (
+    e.type === 'audio' ||
+    e.type === 'video' ||
+    !!e.components?.some((c) => c.type === 'AudioSource' || c.type === 'VideoRenderer')
+  );
+}
+
+/** Where a clip's audio lives: blob/url, disk path (Tauri), in-point, length. */
+function resolveSourceInfo(clip, mediaAssets) {
+  if (!clip) return null;
+  let url = clip.src;
+  let filePath = null;
+  const comp = clip.components?.find((c) => c.type === 'AudioSource' || c.type === 'VideoRenderer');
+  if (comp?.src) url = comp.src;
+  const asset =
+    mediaAssets.find((a) => a.url === url)
+    || mediaAssets.find((a) => a.name === clip.name || url?.includes(a.name));
+  if (asset?.path) filePath = asset.path;
+  return {
+    url,
+    filePath,
+    mediaOffset: comp?.mediaOffset || 0,
+    duration: clip.duration || 0,
+    assetDuration: asset?.duration || 0,
+  };
+}
+
+/** Inverts cut segments into the kept (audible) segments of a clip. */
+function invertCuts(cuts, clipDur) {
+  if (!clipDur || clipDur <= 0) return [];
+  const sorted = [...cuts].sort((a, b) => a.start - b.start);
+  const kept = [];
+  let curTime = 0;
+  for (const cut of sorted) {
+    if (cut.start > curTime + 0.02) {
+      kept.push({
+        start: Math.round(curTime * 1000) / 1000,
+        end: Math.round(cut.start * 1000) / 1000,
+        duration: Math.round((cut.start - curTime) * 1000) / 1000,
+      });
+    }
+    curTime = Math.max(curTime, cut.end);
+  }
+  if (curTime < clipDur - 0.02) {
+    kept.push({
+      start: Math.round(curTime * 1000) / 1000,
+      end: Math.round(clipDur * 1000) / 1000,
+      duration: Math.round((clipDur - curTime) * 1000) / 1000,
+    });
+  }
+  return kept;
+}
+
+// Decoded buffers reused between track-mode runs (threshold drags re-detect
+// every clip; decoding is the slow part). Small cap so it can't hoard memory.
+const TRACK_BUFFER_CACHE_MAX = 6;
+
 /**
  * SilenceRemoverPanel — Dockable Panel for Audio Silence Detection & Cutting
  *
@@ -126,7 +185,10 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
   // unchanged inputs) skip the decode / detection instead of redoing it.
   const decodedUrlRef = useRef(null);
   const lastDetectionRef = useRef(null);
- 
+  // Track mode: raw silence intervals per clip { [clipId]: intervals[] }.
+  const [trackRawByClip, setTrackRawByClip] = useState(EMPTY_OBJECT);
+  const trackBufferCacheRef = useRef(new Map());
+
   // Check FFmpeg availability on mount
   useEffect(() => {
     isFfmpegAvailable().then((avail) => setFfmpegSupported(avail));
@@ -153,53 +215,81 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
     if (targetType === 'clip') {
       if (selectedClipId) {
         const found = allEntities.find((e) => e.id === selectedClipId);
-        if (found) return found;
+        if (found && isMediaClip(found)) return found;
       }
       // Default to first audio/video clip
-      return (
-        allEntities.find(
-          (e) =>
-            e.type === 'audio' ||
-            e.type === 'video' ||
-            e.components?.some((c) => c.type === 'AudioSource' || c.type === 'VideoRenderer')
-        ) || null
-      );
+      return allEntities.find(isMediaClip) || null;
     }
     return null;
   }, [targetType, selectedClipId, allEntities]);
+
+  // ── Track mode ──────────────────────────────────────────────────────────
+  // The dropdown always SHOWS a track, so the effective one must always exist
+  // too: selectedTrackId starts null, and with `value=""` the <select> displays
+  // its first option while nothing is actually selected (so "Entire Track"
+  // analysed and cut nothing).
+  const effectiveTrackId = useMemo(() => {
+    if (allTracks.length === 0) return null;
+    if (selectedTrackId && allTracks.some((t) => t.id === selectedTrackId)) return selectedTrackId;
+    const selectedEntity = allEntities.find((e) => e.id === selectedClipId);
+    if (selectedEntity && allTracks.some((t) => t.id === selectedEntity.trackId)) {
+      return selectedEntity.trackId;
+    }
+    const firstWithMedia = allTracks.find((t) =>
+      allEntities.some((e) => e.trackId === t.id && !e.parentId && isMediaClip(e))
+    );
+    return (firstWithMedia || allTracks[0]).id;
+  }, [selectedTrackId, selectedClipId, allTracks, allEntities]);
+
+  // Top-level audio/video clips on that track, in timeline order.
+  const trackClips = useMemo(() => {
+    if (targetType !== 'track' || !effectiveTrackId) return EMPTY_ARRAY;
+    return allEntities
+      .filter((e) => e.trackId === effectiveTrackId && !e.parentId && isMediaClip(e))
+      .sort((a, b) => a.startTime - b.startTime);
+  }, [targetType, effectiveTrackId, allEntities]);
+
+  const mediaClipCountByTrack = useMemo(() => {
+    const counts = {};
+    for (const e of allEntities) {
+      if (!e.parentId && isMediaClip(e)) counts[e.trackId] = (counts[e.trackId] || 0) + 1;
+    }
+    return counts;
+  }, [allEntities]);
+
+  // Per-clip source info as a plain string signature: it only changes when
+  // something detection depends on changes, not on every drag of a clip.
+  const trackSourceSig = useMemo(
+    () =>
+      trackClips
+        .map((c) => {
+          const i = resolveSourceInfo(c, mediaAssets);
+          return [c.id, i.url, i.filePath, i.mediaOffset, i.duration, i.assetDuration].join('|');
+        })
+        .join(';'),
+    [trackClips, mediaAssets]
+  );
+  const trackClipsRef = useRef(trackClips);
+  trackClipsRef.current = trackClips;
+  const mediaAssetsRef = useRef(mediaAssets);
+  mediaAssetsRef.current = mediaAssets;
+
+  // Pause toggles are keyed by position within one clip's detection run, so
+  // they mean nothing once the target changes.
+  useEffect(() => {
+    setDisabledCutIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [targetType, effectiveTrackId]);
  
   // Audio/video clips for dropdown
   const audioVideoClips = useMemo(() => {
-    return allEntities.filter(
-      (e) =>
-        e.type === 'audio' ||
-        e.type === 'video' ||
-        e.components?.some((c) => c.type === 'AudioSource' || c.type === 'VideoRenderer')
-    );
+    return allEntities.filter(isMediaClip);
   }, [allEntities]);
  
   // Audio source resolution
-  const rawAudioSourceInfo = useMemo(() => {
-    if (!activeClip) return null;
-    let url = activeClip.src;
-    let filePath = null;
-    const comp = activeClip.components?.find((c) => c.type === 'AudioSource' || c.type === 'VideoRenderer');
-    if (comp?.src) url = comp.src;
- 
-    // Resolve matching asset for disk file path + source duration (Tauri
-    // mode). Exact URL first so the duration used to decide whether this
-    // source is too long to decode comes from the right asset; the looser
-    // name match only covers blob -> disk URL reconciliation.
-    const asset =
-      mediaAssets.find((a) => a.url === url)
-      || mediaAssets.find((a) => a.name === activeClip.name || url?.includes(a.name));
-    if (asset?.path) filePath = asset.path;
- 
-    const mediaOffset = comp?.mediaOffset || 0;
-    const duration = activeClip.duration || 0;
- 
-    return { url, filePath, mediaOffset, duration, assetDuration: asset?.duration || 0 };
-  }, [activeClip, mediaAssets]);
+  const rawAudioSourceInfo = useMemo(
+    () => resolveSourceInfo(activeClip, mediaAssets),
+    [activeClip, mediaAssets]
+  );
   // activeClip gets a new identity on every edit of that clip (and while it is
   // dragged), but these five values almost never change. Keep one object so the
   // decode / detection effects below don't re-run for unrelated clip edits.
@@ -366,6 +456,127 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
     longClipNeedsFfmpeg,
   ]);
  
+  // Track detection: analyse every audio/video clip on the track.
+  useEffect(() => {
+    if (!isEnabled || !isVisible || targetType !== 'track') {
+      setIsDetecting(false);
+      return;
+    }
+    const clips = trackClipsRef.current;
+    if (clips.length === 0) {
+      setTrackRawByClip((prev) => (prev === EMPTY_OBJECT ? prev : EMPTY_OBJECT));
+      setIsDetecting(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsDetecting(true);
+    const cache = trackBufferCacheRef.current;
+
+    (async () => {
+      const result = {};
+      for (const clip of clips) {
+        if (cancelled) return;
+        const info = resolveSourceInfo(clip, mediaAssetsRef.current);
+        if (!info?.url && !info?.filePath) {
+          result[clip.id] = [];
+          continue;
+        }
+        const isLong = isTauri() && info.assetDuration > LONG_CLIP_DECODE_LIMIT_SEC;
+        const canNative = ffmpegSupported && Boolean(info.filePath);
+        const useNative = (useFfmpegEngine || isLong) && canNative;
+        try {
+          if (useNative) {
+            result[clip.id] = await detectSilenceWithFfmpeg({
+              filePath: info.filePath,
+              thresholdDb,
+              minSilenceDuration,
+              mediaOffset: info.mediaOffset,
+              duration: info.duration,
+            });
+          } else if (isLong) {
+            // Too long to decode and no native engine to fall back on.
+            result[clip.id] = [];
+          } else {
+            let buf = cache.get(info.url);
+            if (!buf) {
+              buf = await decodeAudio(info.url);
+              if (cancelled) return;
+              if (cache.size >= TRACK_BUFFER_CACHE_MAX) {
+                cache.delete(cache.keys().next().value);
+              }
+              cache.set(info.url, buf);
+            }
+            result[clip.id] = detectSilenceWithWebAudio(buf, {
+              thresholdDb,
+              minSilenceDuration,
+              mediaOffset: info.mediaOffset,
+              duration: info.duration,
+            });
+          }
+        } catch (err) {
+          console.warn('[SilenceRemoverPanel] Track clip analysis failed:', clip.name, err);
+          result[clip.id] = [];
+        }
+      }
+      if (!cancelled) {
+        setTrackRawByClip(result);
+        setIsDetecting(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isEnabled,
+    isVisible,
+    targetType,
+    trackSourceSig,
+    thresholdDb,
+    minSilenceDuration,
+    useFfmpegEngine,
+    ffmpegSupported,
+  ]);
+
+  // Fresh detection results invalidate the per-pause toggles (their keys are
+  // positions inside the previous run).
+  useEffect(() => {
+    setDisabledCutIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [trackRawByClip]);
+
+  // Track mode: cuts / kept segments per clip, plus track-wide totals.
+  const trackComputed = useMemo(() => {
+    if (targetType !== 'track') return null;
+    const perClip = [];
+    const cutsByClipId = new Map();
+    let totalCuts = 0;
+    let originalDuration = 0;
+    let savedDuration = 0;
+    for (const clip of trackClips) {
+      const raw = trackRawByClip[clip.id] || EMPTY_ARRAY;
+      const filtered = raw.filter((_, idx) => !disabledCutIds.has(`${clip.id}:${idx}`));
+      const comp = computeAudibleAndSilentSegments(filtered, clip.duration, {
+        padding,
+        minSpeechDuration,
+      });
+      perClip.push({ clip, raw, comp });
+      if (comp.cutSegments.length > 0) cutsByClipId.set(clip.id, comp.cutSegments);
+      totalCuts += comp.cutSegments.length;
+      originalDuration += comp.originalDuration;
+      savedDuration += comp.savedDuration;
+    }
+    const newDuration = Math.max(0, originalDuration - savedDuration);
+    return {
+      perClip,
+      cutsByClipId,
+      totalCuts,
+      savedDuration,
+      newDuration,
+      savedPercent: originalDuration > 0 ? Math.round((savedDuration / originalDuration) * 100) : 0,
+    };
+  }, [targetType, trackClips, trackRawByClip, disabledCutIds, padding, minSpeechDuration]);
+
   // Calculate audible & silent segments with padding
   const computed = useMemo(() => {
     if (!hasActiveClip) {
@@ -436,18 +647,19 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
           cuts: displayCutSegments,
           onAdjustCutEdge: handleAdjustCutEdge,
         });
-      } else if (isLive && targetType === 'track' && selectedTrackId) {
+      } else if (isLive && targetType === 'track' && effectiveTrackId && trackComputed) {
+        // Cuts are clip-relative, so each clip gets its own list.
         onUpdatePreviewCuts({
           targetType: 'track',
-          targetId: selectedTrackId,
-          cuts: displayCutSegments,
-          onAdjustCutEdge: handleAdjustCutEdge,
+          targetId: effectiveTrackId,
+          cuts: EMPTY_ARRAY,
+          cutsByClipId: trackComputed.cutsByClipId,
         });
       } else {
         onUpdatePreviewCuts(null);
       }
     }
-  }, [isEnabled, isVisible, onUpdatePreviewCuts, targetType, hasActiveClip, activeClipId, selectedTrackId, displayCutSegments, handleAdjustCutEdge]);
+  }, [isEnabled, isVisible, onUpdatePreviewCuts, targetType, hasActiveClip, activeClipId, effectiveTrackId, trackComputed, displayCutSegments, handleAdjustCutEdge]);
  
   // Clean up on unmount
   useEffect(() => {
@@ -594,31 +806,10 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
   // Kept (audible) segments recomputed from displayCutSegments so manual
   // edge drags actually change what handleApply cuts, not just the
   // preview overlay on the timeline.
-  const displayKeptSegments = useMemo(() => {
-    const clipDur = activeClipDuration || 0;
-    if (clipDur <= 0) return [];
-    const sorted = [...displayCutSegments].sort((a, b) => a.start - b.start);
-    const kept = [];
-    let curTime = 0;
-    for (const cut of sorted) {
-      if (cut.start > curTime + 0.02) {
-        kept.push({
-          start: Math.round(curTime * 1000) / 1000,
-          end: Math.round(cut.start * 1000) / 1000,
-          duration: Math.round((cut.start - curTime) * 1000) / 1000,
-        });
-      }
-      curTime = Math.max(curTime, cut.end);
-    }
-    if (curTime < clipDur - 0.02) {
-      kept.push({
-        start: Math.round(curTime * 1000) / 1000,
-        end: Math.round(clipDur * 1000) / 1000,
-        duration: Math.round((clipDur - curTime) * 1000) / 1000,
-      });
-    }
-    return kept;
-  }, [displayCutSegments, activeClipDuration]);
+  const displayKeptSegments = useMemo(
+    () => invertCuts(displayCutSegments, activeClipDuration || 0),
+    [displayCutSegments, activeClipDuration]
+  );
 
   const handleApply = () => {
     if (!isEnabled) return;
@@ -632,20 +823,56 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
         keptSegments: displayKeptSegments,
         ripple: rippleMode,
       });
-    } else if (targetType === 'track' && selectedTrackId) {
+    } else if (targetType === 'track' && effectiveTrackId && trackComputed) {
+      // Only clips that actually have cuts are touched; an entirely silent
+      // clip maps to an empty kept list, which removes it.
       const cutsByClipId = new Map();
-      if (activeClip && activeClip.trackId === selectedTrackId) {
-        cutsByClipId.set(activeClip.id, displayKeptSegments);
+      for (const { clip, comp } of trackComputed.perClip) {
+        if (comp.cutSegments.length === 0) continue;
+        cutsByClipId.set(clip.id, invertCuts(comp.cutSegments, clip.duration));
       }
+      if (cutsByClipId.size === 0) return;
       onApplyCutSilence({
         targetType: 'track',
-        targetId: selectedTrackId,
+        targetId: effectiveTrackId,
         cutsByClipId,
         ripple: rippleMode,
       });
     }
   };
  
+  const renderPauseEntry = (key, interval) => {
+    const isChecked = !disabledCutIds.has(key);
+    return (
+      <div
+        key={key}
+        className={`pause-entry ${isChecked ? 'cut' : 'kept'}`}
+        onClick={() => isEnabled && handleToggleCut(key)}
+      >
+        <input
+          type="checkbox"
+          checked={isChecked}
+          onChange={() => {}}
+          onClick={(e) => e.stopPropagation()}
+          disabled={!isEnabled}
+        />
+        <div className="pause-time">
+          <span>{formatTime(interval.start)}</span>
+          <ArrowRight size={9} />
+          <span>{formatTime(interval.end)}</span>
+          <span className="pause-length">({interval.duration.toFixed(2)}s)</span>
+        </div>
+        <span className={`pause-badge ${isChecked ? 'badge-cut' : 'badge-keep'}`}>
+          {isChecked ? 'Cut' : 'Keep'}
+        </span>
+      </div>
+    );
+  };
+
+  // What the metrics / footer show: the single clip, or the whole track.
+  const summary = trackComputed || computed;
+  const pauseCount = trackComputed ? trackComputed.totalCuts : computed.cutSegments.length;
+
   return (
     <div className="silence-panel-container">
       {/* Enable / Disable — master switch for the whole panel. Off by
@@ -715,14 +942,14 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
           ) : (
             <select
               className="silence-select-input"
-              value={selectedTrackId || ''}
+              value={effectiveTrackId || ''}
               onChange={(e) => setSelectedTrackId(e.target.value)}
               disabled={!isEnabled}
             >
               {allTracks.length === 0 && <option value="">No tracks</option>}
               {allTracks.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name}
+                  {t.name} ({mediaClipCountByTrack[t.id] || 0} clips)
                 </option>
               ))}
             </select>
@@ -734,18 +961,18 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
       <div className="silence-metrics-banner">
         <div className="metric-chip">
           <span className="metric-label">Pauses Found</span>
-          <span className="metric-val text-amber">{computed.cutSegments.length}</span>
+          <span className="metric-val text-amber">{pauseCount}</span>
         </div>
         <div className="metric-chip">
           <span className="metric-label">Time Saved</span>
           <span className="metric-val text-rose">
-            -{computed.savedDuration.toFixed(2)}s ({computed.savedPercent}%)
+            -{summary.savedDuration.toFixed(2)}s ({summary.savedPercent}%)
           </span>
         </div>
         <div className="metric-chip">
           <span className="metric-label">New Duration</span>
           <span className="metric-val text-emerald">
-            {formatTime(computed.newDuration)}
+            {formatTime(summary.newDuration)}
           </span>
         </div>
       </div>
@@ -768,7 +995,7 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
             className={`audition-play-btn ${isAuditioning ? 'playing' : ''}`}
             onClick={toggleAudition}
             disabled={!isEnabled || !audioBuffer}
-            title={isAuditioning ? 'Pause Audition' : 'Play and skip detected silence in real time'}
+            title={targetType === 'track' ? 'Audition works on a single clip' : isAuditioning ? 'Pause Audition' : 'Play and skip detected silence in real time'}
           >
             {isAuditioning ? <Pause size={13} /> : <Play size={13} />}
             {isAuditioning ? 'Pause' : 'Audition Result'}
@@ -928,45 +1155,45 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
         {/* Detected Pauses Checklist */}
         <div className="silence-pauses-section">
           <div className="pauses-section-header">
-            <span>Detected Pauses ({rawSilenceIntervals.length})</span>
+            <span>
+              Detected Pauses ({trackComputed
+                ? trackComputed.perClip.reduce((n, p) => n + p.raw.length, 0)
+                : rawSilenceIntervals.length})
+              {isDetecting ? ' — analysing…' : ''}
+            </span>
             <span className="pauses-section-sub">Uncheck to keep</span>
           </div>
- 
+
           <div className="pauses-list">
-            {rawSilenceIntervals.length === 0 ? (
+            {trackComputed ? (
+              trackComputed.perClip.length === 0 ? (
+                <div className="pauses-empty-state">No audio or video clips on this track.</div>
+              ) : trackComputed.perClip.every((p) => p.raw.length === 0) ? (
+                <div className="pauses-empty-state">
+                  {isDetecting ? 'Analysing track…' : 'No silence detected with current settings.'}
+                  <br />
+                  Try raising threshold dB or lowering min duration.
+                </div>
+              ) : (
+                trackComputed.perClip.map(({ clip, raw }) =>
+                  raw.length === 0 ? null : (
+                    <div key={clip.id}>
+                      <div className="pauses-section-sub" style={{ padding: '6px 4px 2px' }}>
+                        {clip.name} ({raw.length})
+                      </div>
+                      {raw.map((interval, idx) => renderPauseEntry(`${clip.id}:${idx}`, interval))}
+                    </div>
+                  )
+                )
+              )
+            ) : rawSilenceIntervals.length === 0 ? (
               <div className="pauses-empty-state">
                 No silence detected with current settings.
                 <br />
                 Try raising threshold dB or lowering min duration.
               </div>
             ) : (
-              rawSilenceIntervals.map((interval, idx) => {
-                const isChecked = !disabledCutIds.has(idx);
-                return (
-                  <div
-                    key={idx}
-                    className={`pause-entry ${isChecked ? 'cut' : 'kept'}`}
-                    onClick={() => isEnabled && handleToggleCut(idx)}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={() => {}}
-                      onClick={(e) => e.stopPropagation()}
-                      disabled={!isEnabled}
-                    />
-                    <div className="pause-time">
-                      <span>{formatTime(interval.start)}</span>
-                      <ArrowRight size={9} />
-                      <span>{formatTime(interval.end)}</span>
-                      <span className="pause-length">({interval.duration.toFixed(2)}s)</span>
-                    </div>
-                    <span className={`pause-badge ${isChecked ? 'badge-cut' : 'badge-keep'}`}>
-                      {isChecked ? 'Cut' : 'Keep'}
-                    </span>
-                  </div>
-                );
-              })
+              rawSilenceIntervals.map((interval, idx) => renderPauseEntry(idx, interval))
             )}
           </div>
         </div>
@@ -978,10 +1205,10 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
           type="button"
           className="silence-cut-action-btn"
           onClick={handleApply}
-          disabled={!isEnabled || computed.cutSegments.length === 0}
+          disabled={!isEnabled || pauseCount === 0}
         >
           <Scissors size={13} />
-          Cut Silence ({computed.cutSegments.length} pauses)
+          Cut Silence ({pauseCount} pauses)
         </button>
       </div>
       </div>

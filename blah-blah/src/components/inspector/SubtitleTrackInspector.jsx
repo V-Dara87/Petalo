@@ -162,11 +162,12 @@ export function SubtitleTrackInspector({
               : Math.max(0.1, endTime - startTime);
             return (
               <>
-                <div style={{ flex: '0 1 80px', minWidth: '56px' }} title="Duration this phrase shows in seconds">
+                <div style={{ flex: '0 1 120px', minWidth: '84px' }} title="Duration this phrase shows in seconds">
                   <DragNumber
                     label="dur"
-                    value={parseFloat(phraseDur.toFixed(2))}
+                    value={parseFloat(phraseDur.toFixed(6))}
                     step={0.05}
+                    precision={6}
                     min={0.1}
                     max={600}
                     onChange={(v) => onUpdate({ duration: v })}
@@ -187,9 +188,9 @@ export function SubtitleTrackInspector({
                     userSelect: 'none',
                     whiteSpace: 'nowrap',
                   }}
-                  title={`Calculated playback time window: ${startTime.toFixed(2)}s → ${endTime.toFixed(2)}s`}
+                  title={`Calculated playback time window: ${parseFloat(startTime.toFixed(6))}s → ${parseFloat(endTime.toFixed(6))}s`}
                 >
-                  {startTime.toFixed(2)}s → {endTime.toFixed(2)}s
+                  {parseFloat(startTime.toFixed(6))}s → {parseFloat(endTime.toFixed(6))}s
                 </span>
               </>
             );
@@ -198,15 +199,17 @@ export function SubtitleTrackInspector({
             <>
               <DragNumber
                 label="in"
-                value={parseFloat(startTime.toFixed(2))}
+                value={parseFloat(startTime.toFixed(6))}
                 step={0.05}
+                precision={6}
                 min={0}
                 onChange={(v) => onUpdate({ startTime: v })}
               />
               <DragNumber
                 label="out"
-                value={parseFloat(endTime.toFixed(2))}
+                value={parseFloat(endTime.toFixed(6))}
                 step={0.05}
+                precision={6}
                 min={0}
                 onChange={(v) => onUpdate({ endTime: v })}
               />

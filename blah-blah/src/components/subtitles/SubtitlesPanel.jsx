@@ -27,7 +27,7 @@ import {
 
 function formatSec(sec) {
   const n = Number(sec);
-  return Number.isFinite(n) ? n.toFixed(2) : '0.00';
+  return Number.isFinite(n) ? String(parseFloat(n.toFixed(6))) : '0';
 }
 
 export function SubtitlesPanel({
@@ -157,12 +157,12 @@ export function SubtitlesPanel({
   const handleAddPhrase = () => {
     if (!subtitleComponent) return;
     const lastEnd = phrases.length > 0 ? Number(phrases[phrases.length - 1].endTime) || 0 : 0;
-    const startTime = Math.max(0, Number((localTime > 0 && phrases.length === 0 ? localTime : lastEnd).toFixed(2)));
+    const startTime = Math.max(0, Number((localTime > 0 && phrases.length === 0 ? localTime : lastEnd).toFixed(6)));
     const next = addPhrase(
       { ...subtitleComponent, timingMode: 'range' },
       createPhrase({
         startTime,
-        endTime: Number((startTime + 2).toFixed(2)),
+        endTime: Number((startTime + 2).toFixed(6)),
         text: 'New subtitle',
       })
     );

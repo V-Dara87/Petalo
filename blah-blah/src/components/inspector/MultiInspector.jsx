@@ -64,7 +64,12 @@ export const MultiInspector = memo(function MultiInspector({
   const isOpen = (key) => open[key] !== false;
   const toggle = (key) => setOpen((p) => ({ ...p, [key]: p[key] === false }));
  
-  const shared = useMemo(() => getSharedComponents(selectedEntities), [selectedEntities]);
+  // Volume lives on AudioSource only — VideoRenderer has no volume control
+  // (its sound is owned by the paired audio clip), so its card is hidden.
+  const shared = useMemo(
+    () => getSharedComponents(selectedEntities).filter(({ trackKey }) => trackKey !== 'VideoRenderer'),
+    [selectedEntities]
+  );
  
   const writeShared = (trackKey, patch) => {
     const list = buildSharedUpdates(selectedEntities, trackKey, patch, { currentTime, autoKeyEnabled });
@@ -227,7 +232,7 @@ export const MultiInspector = memo(function MultiInspector({
     );
   };
  
-  // ── VideoRenderer / AudioSource (volume) ────────────────────────────────
+  // ── AudioSource (volume) ────────────────────────────────────────────────
   const renderMedia = (trackKey) => {
     const fallback = trackKey === 'AudioSource' ? 1 : 0;
     const vol = summarizeComponentField(selectedEntities, trackKey, 'volume', fallback);
@@ -304,7 +309,6 @@ export const MultiInspector = memo(function MultiInspector({
     if (trackKey === 'Transform') return 'Transform';
     if (trackKey === 'TextRenderer') return 'Text Component';
     if (trackKey === 'ShapeRenderer') return 'Shape Component';
-    if (trackKey === 'VideoRenderer') return 'Video Media Settings';
     if (trackKey === 'AudioSource') return 'Audio Media Settings';
     if (isScriptComponent(comp)) return comp.scriptName || 'Script';
     return comp.type || trackKey;
@@ -314,7 +318,7 @@ export const MultiInspector = memo(function MultiInspector({
     if (trackKey === 'Transform') return renderTransform();
     if (trackKey === 'TextRenderer') return renderText();
     if (trackKey === 'ShapeRenderer') return renderShape();
-    if (trackKey === 'VideoRenderer' || trackKey === 'AudioSource') return renderMedia(trackKey);
+    if (trackKey === 'AudioSource') return renderMedia(trackKey);
     if (trackKey.startsWith('script:')) return renderScript(trackKey, comp);
     return null;
   };

@@ -92,6 +92,8 @@ function getMimeType(fileName) {
     case 'jpg':
     case 'jpeg': return 'image/jpeg';
     case 'gif': return 'image/gif';
+    case 'webp': return 'image/webp';
+    case 'bmp': return 'image/bmp';
     case 'svg': return 'image/svg+xml';
     case 'json': return 'application/json';
     case 'js':
@@ -130,6 +132,20 @@ export function createTauriFileHandle(filePath, fileName) {
         },
         async close() {
           const fs = await import('@tauri-apps/plugin-fs');
+          // Large media: write in 8 MB chunks so the whole file is never held in memory.
+          if (buffer.length === 1 && buffer[0] instanceof Blob) {
+            const blob = buffer[0];
+            const CHUNK = 8 * 1024 * 1024;
+            await atomicWrite(fs, filePath, async (tmp) => {
+              let offset = 0;
+              do {
+                const part = await blob.slice(offset, offset + CHUNK).arrayBuffer();
+                await fs.writeFile(tmp, new Uint8Array(part), { append: offset > 0 });
+                offset += CHUNK;
+              } while (offset < blob.size);
+            });
+            return;
+          }
           if (buffer.length === 1 && typeof buffer[0] === 'string') {
             const text = buffer[0];
             await atomicWrite(fs, filePath, (tmp) => fs.writeTextFile(tmp, text));

@@ -41,6 +41,12 @@ import { isScriptComponent, isVideoEntity, isAudioEntity } from './ecs.js';
 import { is3DShape, drawShape3D } from './geometry3d.js';
 import { drawProjectedQuad } from './warp3d.js';
 import { getLayerBox, getPivotBase } from './layerBox.js';
+import {
+  normalizeMotionBlur,
+  getMotionBlurSampleTimes,
+  getRunningMeanAlpha,
+  buildBlurSamples,
+} from './motionBlur.js';
 import { getSharedGLTransitionRenderer } from './glTransitions.js';
 import { resolveEffectiveVolume, findEntityTrack } from '../utils/trackAudio.js';
 import { timeStretchChannels } from '../utils/timeStretch.js';
@@ -530,6 +536,9 @@ export async function drawExportFrame({
   // same way the live preview does — see the updateCanvasComponent call
   // below for the full explanation.
   mediaAssets = [],
+  // Export-time motion blur: `{ enabled, samples, shutterAngle }` (see
+  // motionBlur.js). Null/undefined/disabled = exactly the old behaviour.
+  motionBlur = null,
 }) {
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
@@ -628,7 +637,10 @@ export async function drawExportFrame({
       return def?.code ? detectScriptKind(def.code) : null;
     };
 
-    for (const item of drawOrder) {
+    // Draws ONE resolved layer item onto `ctx`. `ctx` shadows the frame ctx on
+    // purpose: motion blur draws the same layer several times onto scratch
+    // canvases that carry the same project->output transform.
+    const drawItem = async (ctx, item) => {
       const { entity, transform, localTime, transitionState, transitionBlend, is3D, projectedTransform, layerBox } = item;
       if (transitionBlend) {
         try {
@@ -636,9 +648,9 @@ export async function drawExportFrame({
         } catch (err) {
           console.warn('Export: render error on transition clip:', err);
         }
-        continue;
+        return;
       }
-      if (isAudioEntity(entity)) continue;
+      if (isAudioEntity(entity)) return;
 
       const shapeComp = entity.components.find((c) => c.type === 'ShapeRenderer');
       const textComp = entity.components.find((c) => c.type === 'TextRenderer');
@@ -653,7 +665,7 @@ export async function drawExportFrame({
       // exempt because its geometry extends in Z beyond the flat box — its faces
       // are clipped individually.
       if (is3D && projectedTransform && !projectedTransform.inFrontOfCamera && !meshComp) {
-        continue;
+        return;
       }
 
       // The quad the preview's CSS `matrix3d` turns this layer into. Rendering
@@ -710,9 +722,9 @@ export async function drawExportFrame({
         if (isVideoEntity(entity)) {
           const videoComp = entity.components.find((c) => c.type === 'VideoRenderer') || { src: entity.src };
           const src = videoComp.src || entity.src;
-          if (!src) continue;
+          if (!src) return;
           const video = videoFrameProvider.getVideoElement(entity.id);
-          if (!video) continue;
+          if (!video) return;
  
           let mediaToDraw = video;
           if (transitionState) {
@@ -743,7 +755,7 @@ export async function drawExportFrame({
             backdrop: mediaToDraw === video,
           });
           composite3D();
-          continue;
+          return;
         }
  
         // Preview (OverlayLayer.jsx) fades non-video entities through their
@@ -837,6 +849,17 @@ export async function drawExportFrame({
           }
         }
  
+        const imageComp = entity.components.find((c) => c.type === 'ImageRenderer');
+        if (imageComp) {
+          const img = await loadExportImage(imageComp.src || entity.src);
+          if (img) {
+            target.save();
+            applyTransform(target, overlayTransform, drawW, drawH, pivotBase.w, pivotBase.h);
+            target.drawImage(img, -imageComp.width / 2, -imageComp.height / 2, imageComp.width, imageComp.height);
+            target.restore();
+          }
+        }
+
         if (meshComp) {
           // Screen-space mesh: the camera matrix already carries the layer's
           // position, rotation, scale and pivot, so no 2D transform is applied.
@@ -881,6 +904,83 @@ export async function drawExportFrame({
       } catch (err) {
         console.warn(`Export: render error on entity "${entity.name}":`, err);
       }
+    };
+
+    // ---- Motion blur -------------------------------------------------------
+    // Every layer is resolved at each sub-frame time of the shutter window. A
+    // layer whose pose differs between samples is drawn once per sample onto a
+    // scratch canvas and the results are averaged (running-mean alpha) into an
+    // accumulation canvas, which is then composited at this layer's draw-order
+    // slot. Static layers, transition blends and audio-only clips skip all of
+    // this and take the single normal draw.
+    const blur = normalizeMotionBlur(motionBlur);
+    const blurSampleMaps = blur
+      ? getMotionBlurSampleTimes(time, fps, blur.shutterAngle, blur.samples).map(
+          (sampleTime) =>
+            new Map(
+              computeActiveEntitiesAtTime({
+                entities,
+                tracks,
+                scripts,
+                time: sampleTime,
+                fps,
+                allAssets: mediaAssets,
+                viewport: { width: W, height: H },
+              }).map((it) => [it.entity.id, it])
+            )
+        )
+      : null;
+
+    const beginBlurLayer = (layerCtx) => {
+      layerCtx.setTransform(1, 0, 0, 1, 0, 0);
+      layerCtx.globalAlpha = 1;
+      layerCtx.clearRect(0, 0, width, height);
+    };
+
+    const drawItemWithBlur = async (item) => {
+      if (
+        !blurSampleMaps ||
+        item.transitionBlend ||
+        item.transitionState ||
+        isAudioEntity(item.entity)
+      ) {
+        await drawItem(ctx, item);
+        return;
+      }
+      const subs = buildBlurSamples(
+        item,
+        blurSampleMaps.map((map) => map.get(item.entity.id))
+      );
+      if (!subs) {
+        await drawItem(ctx, item);
+        return;
+      }
+      const layers = getBlurLayers(width, height);
+      beginBlurLayer(layers.acc.ctx);
+      for (let k = 0; k < subs.length; k += 1) {
+        const tmp = layers.tmp.ctx;
+        beginBlurLayer(tmp);
+        tmp.translate((width - W * fit) / 2, (height - H * fit) / 2);
+        tmp.scale(fit, fit);
+        await drawItem(tmp, subs[k]);
+
+        const acc = layers.acc.ctx;
+        acc.save();
+        acc.setTransform(1, 0, 0, 1, 0, 0);
+        acc.globalAlpha = getRunningMeanAlpha(k);
+        acc.drawImage(layers.tmp.canvas, 0, 0);
+        acc.restore();
+      }
+      // The frame ctx still carries the project-frame clip; only the matrix
+      // is reset because the accumulation canvas is already in output pixels.
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(layers.acc.canvas, 0, 0);
+      ctx.restore();
+    };
+
+    for (const item of drawOrder) {
+      await drawItemWithBlur(item);
     }
   } finally {
     ctx.restore();
@@ -979,6 +1079,33 @@ function getLayerScratch(width, height) {
   return entry;
 }
 
+/**
+ * Output-sized accumulation + scratch canvases for motion blur, reused across
+ * frames (one pair per export, re-created only when the output size changes).
+ */
+let blurLayerPool = null;
+function getBlurLayers(width, height) {
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  if (!blurLayerPool || blurLayerPool.w !== w || blurLayerPool.h !== h) {
+    if (blurLayerPool) {
+      // Zeroing the dimensions releases the backing stores immediately.
+      for (const l of [blurLayerPool.acc, blurLayerPool.tmp]) {
+        l.canvas.width = 0;
+        l.canvas.height = 0;
+      }
+    }
+    const make = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      return { canvas, ctx: canvas.getContext('2d') };
+    };
+    blurLayerPool = { w, h, acc: make(), tmp: make() };
+  }
+  return blurLayerPool;
+}
+
 function applyTransform(ctx, transform, width, height, pivotBaseW = width, pivotBaseH = height) {
   const scaleX = transform.scaleX ?? 1;
   const scaleY = transform.scaleY ?? 1;
@@ -1070,6 +1197,24 @@ function drawTransitionBlend(ctx, t, transform, W, H, videoFrameProvider) {
   drawTransformedMedia(ctx, glCanvas, transform, W, H, { backdrop: true });
 }
  
+const exportImageCache = new Map();
+function loadExportImage(src) {
+  if (!exportImageCache.has(src)) {
+    exportImageCache.set(src, new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => {
+        exportImageCache.delete(src);
+        console.warn('Export: failed to load image:', src);
+        resolve(null);
+      };
+      img.src = src;
+    }));
+  }
+  return exportImageCache.get(src);
+}
+
 /**
  * Draw a video frame (or GL-transition canvas) the way the preview shows it:
  * `object-fit: contain` inside the frame-sized box (video-layer.css), i.e.

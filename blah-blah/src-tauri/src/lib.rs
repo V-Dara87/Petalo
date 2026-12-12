@@ -1561,6 +1561,15 @@ fn take_launch_project_dir() -> Option<String> {
   LAUNCH_PROJECT_DIR.lock().ok().and_then(|mut slot| slot.take())
 }
 
+/// Plain text from the system clipboard. The webview's own clipboard API is
+/// often refused, so the editor's Paste actions read it here instead.
+#[tauri::command]
+fn read_clipboard_text() -> Result<String, String> {
+  let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+  // An empty or non-text clipboard is not an error: paste just does nothing.
+  Ok(clipboard.get_text().unwrap_or_default())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
@@ -1584,7 +1593,8 @@ pub fn run() {
       allow_project_dir,
       allow_user_path,
       set_ui_zoom,
-      take_launch_project_dir
+      take_launch_project_dir,
+      read_clipboard_text
     ])
     .setup(|app| {
       if cfg!(debug_assertions) {

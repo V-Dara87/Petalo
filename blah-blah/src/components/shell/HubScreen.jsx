@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import petaloLogo from '../../assets/petalo-logo.svg';
 import {
+  Layers,
   FolderPlus,
   FolderOpen,
   FolderInput,

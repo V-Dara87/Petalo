@@ -46,7 +46,7 @@ const METADATA_TIMEOUT_MS = 6000;
 // file, unsupported codec, timeout) — kept in one place so the import and
 // reload paths can't drift. Probing succeeds for normal files, so these
 // only surface for broken media.
-export const MEDIA_FALLBACK_DURATION = { video: 8, audio: 10 };
+export const MEDIA_FALLBACK_DURATION = { video: 8, audio: 10, image: 5 };
  
 // Extensions accepted even when the platform reports no (or an
 // unrecognized) MIME type for the file. Kept intentionally generous but
@@ -56,6 +56,18 @@ export const MEDIA_FALLBACK_DURATION = { video: 8, audio: 10 };
 const KNOWN_AUDIO_EXTENSIONS = ['wav', 'mp3', 'ogg', 'aac', 'm4a', 'flac', 'wma', 'aiff', 'aif'];
 const KNOWN_VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'wmv', 'flv'];
  
+export const KNOWN_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
+
+/** Natural pixel size of an image URL; {} when it can't be decoded. */
+export function probeImageSize(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => resolve({});
+    img.src = url;
+  });
+}
+
 function fileExtension(name) {
   const match = /\.([a-z0-9]+)$/i.exec(name || '');
   return match ? match[1].toLowerCase() : '';
@@ -73,7 +85,10 @@ export function detectMediaKind(file) {
   if (type.startsWith('video/')) return 'video';
   if (type.startsWith('audio/')) return 'audio';
  
+  if (type.startsWith('image/')) return 'image';
+
   const ext = fileExtension(file?.name);
+  if (KNOWN_IMAGE_EXTENSIONS.includes(ext)) return 'image';
   if (KNOWN_VIDEO_EXTENSIONS.includes(ext)) return 'video';
   if (KNOWN_AUDIO_EXTENSIONS.includes(ext)) return 'audio';
   return null;
@@ -163,12 +178,17 @@ export async function importMediaFiles({ files, onAddMediaAsset, mediaAssets = [
       );
       if (looksDuplicate) duplicateCount++;
  
-      const duration = (await probeFileDuration(file, isVideo)) || MEDIA_FALLBACK_DURATION[isVideo ? 'video' : 'audio'];
+      const url = URL.createObjectURL(file);
+      const imageSize = kind === 'image' ? await probeImageSize(url) : null;
+      const duration = imageSize
+        ? MEDIA_FALLBACK_DURATION.image
+        : (await probeFileDuration(file, isVideo)) || MEDIA_FALLBACK_DURATION[kind];
       const asset = {
         id: `asset-${crypto.randomUUID()}`,
         name: file.name,
-        type: isVideo ? 'video' : 'audio',
-        url: URL.createObjectURL(file),
+        type: kind,
+        url,
+        ...imageSize,
         duration,
         size: file.size,
         createdAt: Date.now(),

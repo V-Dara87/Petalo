@@ -11,7 +11,7 @@
  * (utils/timelineScene.js).
  */
 import { useRef, useState, useMemo, useCallback, useEffect, useLayoutEffect, memo } from 'react';
-import { Plus, ZoomIn, ZoomOut, ArrowLeftToLine, ArrowRightToLine, X } from 'lucide-react';
+import { Plus, ZoomIn, ZoomOut, ArrowLeftToLine, ArrowRightToLine, X, Sparkles, ChevronDown } from 'lucide-react';
 import { TimeRuler } from './TimeRuler';
 import { formatTimecode } from '../../utils/timeFormat';
 import { TrackHeader } from './TrackHeader';
@@ -27,6 +27,17 @@ import {
   MAX_PIXELS_PER_SECOND,
   ZOOM_STEP,
 } from '../../dock/TimelineViewContext';
+const QUICK_TRANSITION_PRESETS = [
+  { id: 'crossfade', label: 'Crossfade' },
+  { id: 'directionalWipe', label: 'Directional Wipe' },
+  { id: 'crossZoom', label: 'Cross Zoom' },
+  { id: 'dreamy', label: 'Dreamy' },
+  { id: 'glitchMemories', label: 'Glitch Memories' },
+  { id: 'filmBurn', label: 'Film Burn' },
+  { id: 'swirl', label: 'Swirl' },
+  { id: 'pixelize', label: 'Pixelize' },
+];
+
 const HEADER_WIDTH = 180;
 
 // Module-level so default props keep ONE identity across renders. A `= []`
@@ -101,6 +112,7 @@ export const Timeline = memo(function Timeline({
   onDeleteTrack,
   onAddTrack,
   onAddEmptyClip,
+  onAddTransitionClip,
   onDropItemOnTrack,
   onToggleRecordTrack,
   onZoomIn,
@@ -144,6 +156,19 @@ export const Timeline = memo(function Timeline({
   const velocityRef = useRef(0);
   const smoothScrollAnimIdRef = useRef(null);
   const miniScrollbarTrackRef = useRef(null);
+  const [transitionMenuOpen, setTransitionMenuOpen] = useState(false);
+  const transitionMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!transitionMenuOpen) return undefined;
+    const onDown = (e) => {
+      if (transitionMenuRef.current && !transitionMenuRef.current.contains(e.target)) {
+        setTransitionMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [transitionMenuOpen]);
   // ── Eased zoom ─────────────────────────────────────────────────
   // A wheel notch or a toolbar click asks for a zoom STEP; the step is added
   // to a target and a rAF loop walks pixelsPerSecond toward that target a
@@ -944,15 +969,19 @@ export const Timeline = memo(function Timeline({
  
       // Normal vertical wheel scroll (no Shift, no Ctrl)
       stopSmoothScroll();
-      // If cursor is over ruler bar, forward vertical scroll to lanes
-      if (rulerScrollRef.current && rulerScrollRef.current.contains(e.target)) {
-        const scroller = lanesScrollRef.current;
-        if (scroller && e.deltaY !== 0) {
-          e.preventDefault();
-          scroller.scrollTop += e.deltaY;
+      // TimelineCanvas is a pointer-events: auto sibling of .lanes-wrapper, so wheel events
+      // over the canvas (or ruler) do not natively scroll .lanes-wrapper — forward them here.
+      const scroller = lanesScrollRef.current;
+      if (scroller && e.deltaY !== 0 && !e.target?.closest?.('input, textarea, select')) {
+        let deltaY = e.deltaY;
+        if (e.deltaMode === 1) {
+          deltaY *= 28;
+        } else if (e.deltaMode === 2) {
+          deltaY *= scroller.clientHeight;
         }
+        e.preventDefault();
+        scroller.scrollTop += deltaY;
       }
-      // Over lanes-wrapper: let native vertical scroll proceed naturally
     };
  
     el.addEventListener('wheel', handleWheel, { passive: false });
@@ -981,8 +1010,21 @@ export const Timeline = memo(function Timeline({
   // while drawing.
   const canvasSilenceCuts = useMemo(() => {
     const map = new Map();
-    if (!silencePreviewData?.cuts?.length) return map;
+    if (!silencePreviewData) return map;
     const rootId = silencePreviewData.targetId;
+    // Track mode: every clip has its OWN cuts (they are clip-relative), so the
+    // panel sends cutsByClipId. A linked child (e.g. the audio of a video clip)
+    // shows its parent's cuts.
+    if (silencePreviewData.targetType === 'track' && silencePreviewData.cutsByClipId) {
+      const src = silencePreviewData.cutsByClipId;
+      const byId = src instanceof Map ? src : new Map(Object.entries(src));
+      for (const clip of clips) {
+        const own = byId.get(clip.id) ?? (clip.parentId ? byId.get(clip.parentId) : undefined);
+        if (own && own.length > 0) map.set(clip.id, own);
+      }
+      return map;
+    }
+    if (!silencePreviewData.cuts?.length) return map;
     const rootParentId = clips.find((c) => c.id === rootId)?.parentId;
     for (const clip of clips) {
       if (silencePreviewData.targetType === 'clip') {
@@ -1048,6 +1090,76 @@ export const Timeline = memo(function Timeline({
             )}
           </div>
  
+          {onAddTransitionClip && (
+            <div ref={transitionMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
+              <button
+                className="add-clip-action-btn"
+                style={{
+                  borderTopRightRadius: 0,
+                  borderBottomRightRadius: 0,
+                  borderColor: 'rgba(245, 158, 11, 0.35)',
+                  color: '#fbbf24',
+                }}
+                onClick={() => onAddTransitionClip(undefined, playbackStore.getCurrentTime(), { preset: 'crossfade' })}
+                title="Add Crossfade Transition at nearest video cut"
+              >
+                <Sparkles size={12} />
+                <span>Transition</span>
+              </button>
+              <button
+                className="add-clip-action-btn"
+                style={{
+                  borderTopLeftRadius: 0,
+                  borderBottomLeftRadius: 0,
+                  borderLeft: 'none',
+                  padding: '0 5px',
+                  borderColor: 'rgba(245, 158, 11, 0.35)',
+                  color: '#fbbf24',
+                }}
+                onClick={() => setTransitionMenuOpen((v) => !v)}
+                title="Choose transition preset to add at cut"
+              >
+                <ChevronDown size={11} />
+              </button>
+              {transitionMenuOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '100%',
+                    right: 0,
+                    marginTop: 4,
+                    width: 170,
+                    background: '#181a24',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    borderRadius: 6,
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.65)',
+                    padding: 4,
+                    zIndex: 1200,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                  }}
+                >
+                  {QUICK_TRANSITION_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="ctx-menu-item"
+                      style={{ fontSize: 11, padding: '5px 8px', textAlign: 'left', borderRadius: 4 }}
+                      onClick={() => {
+                        setTransitionMenuOpen(false);
+                        onAddTransitionClip(undefined, playbackStore.getCurrentTime(), { preset: p.id });
+                      }}
+                    >
+                      <Sparkles size={11} style={{ color: '#fbbf24' }} />
+                      <span>{p.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <button 
             className="add-clip-action-btn" 
             onClick={() => onAddEmptyClip && onAddEmptyClip(tracks[0]?.id || 'track-1', playbackStore.getCurrentTime())}
@@ -1159,6 +1271,8 @@ export const Timeline = memo(function Timeline({
                       isAnyTrackRecording={!!recordingTrackId}
                       onToggleRecordTrack={onToggleRecordTrack}
                       onOpenSilenceRemoverForTrack={onOpenSilenceRemoverForTrack}
+                      allClips={clips}
+                      onUpdateClips={onUpdateClips}
                     />
                   </div>
                   {/* The row keeps its exact size so native scrolling, the
@@ -1222,6 +1336,7 @@ export const Timeline = memo(function Timeline({
               onPasteClips={onPasteClips}
               onSplitVideoAndAudio={onSplitVideoAndAudio}
               onOpenSilenceRemover={onOpenSilenceRemover}
+              onAddTransitionClip={onAddTransitionClip}
               // Drop handling: the canvas layer is the top surface over the
               // lanes in this mode, so it owns a drop that the (clip-less)
               // `.track-lane-spacer` rows can't receive.

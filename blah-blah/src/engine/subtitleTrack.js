@@ -1,4 +1,3 @@
- 
 /**
  * SubtitleTrack — data-only component for timed subtitle phrases.
  *
@@ -73,9 +72,9 @@ export function recalculateSequentialPhrases(phrases = [], initialStart = 0) {
   let curr = initialStart;
   return phrases.map((p) => {
     const rawDur = Number.isFinite(p.duration) ? p.duration : Math.max(0.1, (p.endTime || 0) - (p.startTime || 0));
-    const dur = Math.max(0.1, parseFloat(rawDur.toFixed(2)));
-    const startTime = parseFloat(curr.toFixed(2));
-    const endTime = parseFloat((curr + dur).toFixed(2));
+    const dur = Math.max(0.1, parseFloat(rawDur.toFixed(6)));
+    const startTime = parseFloat(curr.toFixed(6));
+    const endTime = parseFloat((curr + dur).toFixed(6));
     curr = endTime;
     return {
       ...p,
@@ -293,8 +292,8 @@ export function shiftPhrases(component, deltaSeconds) {
 
   const phrases = (component?.phrases || []).map((phrase) => {
     const dur = Math.max(0.05, (Number(phrase.endTime) || 0) - (Number(phrase.startTime) || 0));
-    const startTime = Math.max(0, Number(((Number(phrase.startTime) || 0) + delta).toFixed(3)));
-    const endTime = Number((startTime + dur).toFixed(3));
+    const startTime = Math.max(0, Number(((Number(phrase.startTime) || 0) + delta).toFixed(6)));
+    const endTime = Number((startTime + dur).toFixed(6));
     return {
       ...phrase,
       startTime,

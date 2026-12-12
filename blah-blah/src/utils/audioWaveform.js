@@ -39,10 +39,10 @@ import { isTauri } from '../services/tauriFsAdapter';
 import { slicePeaks } from './peaksFormat';
 
 // Media longer than this is never decoded in memory; without peaks it gets an
-// empty envelope (placeholder) instead. 10 minutes comfortably covers the
+// empty envelope (placeholder) instead. 1 minute comfortably covers the
 // short clips the in-memory path is fast for, and keeps a 30-60 minute file
 // from ever being decoded whole.
-export const LONG_MEDIA_THRESHOLD_SEC = 10 * 60;
+export const LONG_MEDIA_THRESHOLD_SEC = 60;
 
 // The bucket-count policy (how many envelope buckets a box of a given pixel
 // size should ask for) lives in utils/waveformResolution.js, shared with both
@@ -280,4 +280,3 @@ export function clearWaveformCache() {
   peakCache.clear();
   bufferCache.clear();
 }
- 

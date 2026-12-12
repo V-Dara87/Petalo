@@ -2,6 +2,8 @@ import { DragNumber } from '../shared/DragNumber';
 import { trackKeyFor, getFieldKeyframes, setKeyframe, removeKeyframe } from '../../engine/keyframes';
 import { EntityRefSlot, AssetRefSlot } from './RefSlot';
 import { FontFamilyPicker } from './FontFamilyPicker';
+import { ImeText } from './ImeText';
+import { readClipboardText } from '../../utils/clipboardText';
 import { ArrayFieldEditor } from '../shared/ArrayFieldEditor';
 import { buildStructDefault } from '../../engine/scriptRunner';
 import {
@@ -485,8 +487,7 @@ function FieldContextMenu({ x, y, field, value, onChange, disabled, onClose }) {
   };
  
   const handlePaste = async () => {
-    let text = null;
-    try { text = await navigator.clipboard.readText(); } catch { text = lastCopied; }
+    const text = (await readClipboardText()) ?? lastCopied;
     const result = coerceClipboard(field, text);
     if (result.ok) onChange(result.value);
     onClose();
@@ -756,7 +757,8 @@ export function InspectorField({
         ) : null;
       case 'textarea':
         return (
-          <textarea
+          <ImeText
+            as="textarea"
             className="inspector-textarea"
             rows={field.rows || 2}
             value={currentVal || ''}
@@ -864,7 +866,7 @@ export function InspectorField({
           );
         }
         return (
-          <input
+          <ImeText
             type="text"
             className="inspector-num-input"
             value={currentVal || ''}
@@ -1270,4 +1272,3 @@ export const TEXT_RENDERER_FIELDS = [
  * DragNumber rows.
  */
 export { TRANSFORM_FIELD_GROUPS, getTransformFieldGroups } from '../../engine/transformSchema';
- 
