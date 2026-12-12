@@ -77,6 +77,7 @@ export function useTrackFx({
           const result = await bounceTrackFx({
             track,
             entities: entitiesRef.current,
+            tracks: tracksRef.current,
             mediaAssets: mediaAssetsRef.current,
             projectFolderHandle: projectRef.current,
             sampleRate,
@@ -137,6 +138,7 @@ export function useTrackFx({
         track,
         slot,
         entities: entitiesRef.current,
+        tracks: tracksRef.current,
         mediaAssets: mediaAssetsRef.current,
         playhead: playbackStoreRef.current?.getCurrentTime?.() ?? 0,
         sampleRate,

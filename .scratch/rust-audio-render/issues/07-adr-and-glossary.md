@@ -4,7 +4,11 @@
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] ADR 0006 status is `accepted` and lists the measured numbers
-- [ ] `CONTEXT.md` defines Render Plan (and what to avoid calling it)
+- [x] ADR 0006 status is `accepted` and lists the measured numbers
+- [x] `CONTEXT.md` defines Render Plan (and what to avoid calling it)
+
+## Result
+
+ADR 0006 accepted with the measured table. `CONTEXT.md` defines Render Plan and Audio engine.

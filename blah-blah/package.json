@@ -23,6 +23,7 @@
     "perf:e2e": "node perf/e2e/perf.mjs",
     "e2e": "node --test perf/e2e/timeline.e2e.mjs",
     "e2e:vst": "node --test --test-concurrency=1 perf/e2e/vst.e2e.mjs",
+    "e2e:audio-parity": "node --test perf/e2e/audio-parity.e2e.mjs",
     "trace": "node perf/tools/analyze-trace.mjs",
     "preview": "vite preview",
     "sidecars": "node scripts/download-sidecars.mjs",

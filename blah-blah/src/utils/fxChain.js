@@ -171,7 +171,7 @@ export async function hashBytes(bytes) {
  * Plugin on disk invalidates every Wet Bounce that used it even when the saved
  * state bytes did not change.
  */
-export async function fxCacheKey({ track, chain, startTime, duration, sampleRate, entities, stateToken = '', plugins = [] }) {
+export async function fxCacheKey({ track, chain, startTime, duration, sampleRate, entities, stateToken = '', plugins = [], renderPlan = null }) {
   const sources = (entities || [])
     .map((entity) => ({
       id: entity.id,
@@ -203,5 +203,8 @@ export async function fxCacheKey({ track, chain, startTime, duration, sampleRate
     duration: Number(duration.toFixed(6)),
     sampleRate,
     sources,
+    // The serialized Render Plan says exactly what the dry audio is made of
+    // (linked parents, transitions, trims), so any change to it rebuilds.
+    ...(renderPlan ? { renderPlan } : {}),
   }));
 }

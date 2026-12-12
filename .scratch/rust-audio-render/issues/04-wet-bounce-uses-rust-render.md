@@ -4,8 +4,12 @@
 
 **Blocked by:** 01, 03
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] No audio samples are sent from the webview for a bounce or an editor monitor (check: no IPC call with a body over 1 MB during `npm run e2e:vst`)
-- [ ] The cache key and failure behaviour (dry fallback, red dot, export prompt) are unchanged
-- [ ] `write_vst_cache_chunk` is gone
+- [x] No audio samples are sent from the webview for a bounce or an editor monitor (check: no IPC call with a body over 1 MB during `npm run e2e:vst`)
+- [x] The cache key and failure behaviour (dry fallback, red dot, export prompt) are unchanged
+- [x] `write_vst_cache_chunk` is gone
+
+## Result
+
+`dryTrackPlan` builds the plan from the whole project and keeps this track's audio, which also fixes two old bounce bugs: transitions were not crossfaded, and a linked audio clip lost its parent video's window and speed. The serialized plan is part of the cache key. Editor monitor uses the same path. `write_vst_cache_chunk` removed; the only IPC for audio is the plan JSON and the result paths.

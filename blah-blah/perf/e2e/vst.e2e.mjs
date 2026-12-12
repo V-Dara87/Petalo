@@ -59,6 +59,7 @@ const vstLog = () => page.evaluate(() => (window.__PETALO_TEST__.vstLog || []).m
   command: e.args[0],
   args: e.args,
   done: Boolean(e.endedAt),
+  ms: e.endedAt ? e.endedAt - e.startedAt : null,
   error: e.error || null,
   result: e.result || null,
 })));
@@ -138,6 +139,16 @@ test('adding OTT to a 5-minute track opens its editor with live audio and bounce
   const process = (await vstLog()).filter((e) => e.command === 'process' && e.done).at(-1);
   assert.equal(process.error, null);
   assert.deepEqual(process.result.slots.map((s) => s.name), ['OTT']);
+
+  // The dry audio and the editor's monitor audio were rendered in Rust from a
+  // Render Plan: no audio samples crossed IPC (ADR 0006).
+  const renders = await page.evaluate(() => window.__PETALO_TEST__.audioRenderLog || []);
+  const dry = renders.filter((r) => r.outPath.endsWith('.dry.wav'));
+  assert.ok(dry.length >= 1, 'the bounce rendered its dry audio in Rust');
+  assert.ok(renders.some((r) => /monitor-/.test(r.outPath)), 'the editor monitor audio was rendered in Rust');
+  assert.ok(dry.at(-1).report.itemsMixed > 0);
+  console.log(`dry render of ${target.end.toFixed(0)} s: ${dry.at(-1).ms} ms (decode ${dry.at(-1).report.decodeMs} ms), VST Host process: ${process.ms} ms`);
+  assert.ok(dry.at(-1).ms + process.ms < 15_000, 'a five-minute bounce finishes in under 15 s');
 
   // The mixer shows a ready (green) status and no error for this track.
   const strip = page.locator('.fx-slots').nth(target.index);

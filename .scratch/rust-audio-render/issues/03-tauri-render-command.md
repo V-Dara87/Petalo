@@ -4,9 +4,13 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] An `outPath` outside the cache folder, or a relative/`..` source path, is rejected before any work
-- [ ] Cancelling stops the render and deletes the partial file
-- [ ] Progress events reach the webview with the session id
-- [ ] The bundled ffmpeg sidecar is used (dev and installed builds)
+- [x] An `outPath` outside the cache folder, or a relative/`..` source path, is rejected before any work
+- [x] Cancelling stops the render and deletes the partial file
+- [x] Progress events reach the webview with the session id
+- [x] The bundled ffmpeg sidecar is used (dev and installed builds)
+
+## Result
+
+`render_track_audio(plan, outPath, sessionId)` in `src-tauri/src/lib.rs`: validates sources and the cache-folder target, resolves the bundled ffmpeg next to the app executable, runs on a blocking thread, emits `audio-render-progress`, and `cancel_process(sessionId)` cancels it (partial `.part` file removed).

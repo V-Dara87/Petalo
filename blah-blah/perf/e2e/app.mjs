@@ -178,7 +178,9 @@ export async function launchApp({ preset = 'medium', port = 9333, build = false,
     await page.waitForFunction(
       () => Boolean(window.__PETALO_TEST__?.timeline && window.__PETALO_TEST__?.editor && document.querySelector('.timeline-canvas-layer canvas')),
       null,
-      { timeout: 60_000 },
+      // A cold Vite dev server (first run after a change) takes 45-70 s to
+      // serve the editor; 60 s made the first E2E run of a session flaky.
+      { timeout: 120_000 },
     );
     // Let waveforms decode and the first frames settle.
     await page.waitForTimeout(1500);

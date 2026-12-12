@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildAudioRenderPlan,
+  decodeWindowFor,
+  GAIN_STEP_SECONDS,
+  serializeRenderPlan,
+} from './audioRenderPlan.js';
+
+const track = (id, extra = {}) => ({ id, name: id, visible: true, locked: false, volume: 1, ...extra });
+const media = [
+  { url: 'media/voice.wav', path: 'C:/project/media/voice.wav', duration: 300 },
+  { url: 'media/clip.mp4', path: 'C:/project/media/clip.mp4', duration: 60 },
+];
+
+function audioClip(id, { trackId = 't1', startTime = 0, duration = 5, mediaOffset = 0, speed = 1, volume = 1, src = 'media/voice.wav', ...rest } = {}) {
+  return {
+    id,
+    name: id,
+    type: 'audio',
+    trackId,
+    startTime,
+    duration,
+    components: [{ type: 'AudioSource', src, volume, speed, mediaOffset }],
+    ...rest,
+  };
+}
+
+const plan = (entities, options = {}) => buildAudioRenderPlan({
+  entities,
+  exportStartTime: 0,
+  exportDuration: 20,
+  sampleRate: 48000,
+  tracks: [track('t1'), track('t2')],
+  mediaAssets: media,
+  ...options,
+});
+
+test('a plain clip is placed at its start with its source offset and the media path', () => {
+  const p = plan([audioClip('a', { startTime: 2, duration: 4, mediaOffset: 10 })]);
+  assert.equal(p.items.length, 1);
+  const [item] = p.items;
+  assert.equal(item.sourcePath, 'C:/project/media/voice.wav');
+  assert.equal(item.whenInMix, 2);
+  assert.equal(item.sourceOffset, 10);
+  assert.equal(item.playDuration, 4);
+  assert.equal(item.speed, 1);
+  assert.equal(item.volume, 1);
+  assert.equal(item.gain, null);
+  assert.equal(p.frames, 20 * 48000);
+  assert.deepEqual(p.unresolved, []);
+});
+
+test('a clip cut by the export window starts later in its source', () => {
+  const p = plan([audioClip('a', { startTime: 0, duration: 10, mediaOffset: 1 })], { exportStartTime: 4, exportDuration: 3 });
+  const [item] = p.items;
+  assert.equal(item.whenInMix, 0);
+  assert.equal(item.sourceOffset, 5);
+  assert.equal(item.playDuration, 3);
+});
+
+test('speed multiplies the clip speed with the Transform speed and reads more source', () => {
+  const clip = audioClip('a', { startTime: 0, duration: 4, speed: 1.5 });
+  clip.components.push({ type: 'Transform', speed: 2 });
+  const [item] = plan([clip]).items;
+  assert.equal(item.speed, 3);
+  assert.equal(item.playDuration, 12);
+});
+
+test("a linked video's audio child follows the parent's Transform speed and window", () => {
+  const video = {
+    id: 'v',
+    name: 'video',
+    type: 'video',
+    trackId: 't1',
+    startTime: 1,
+    duration: 3,
+    components: [{ type: 'VideoRenderer', src: 'media/clip.mp4', volume: 0 }, { type: 'Transform', speed: 2 }],
+  };
+  const child = audioClip('va', { trackId: 't2', startTime: 0, duration: 10, src: 'media/clip.mp4', parentId: 'v' });
+  const p = plan([video, child]);
+  assert.equal(p.items.length, 1, 'the muted VideoRenderer is not mixed; its audio child is');
+  const [item] = p.items;
+  assert.equal(item.entityId, 'va');
+  assert.equal(item.sourcePath, 'C:/project/media/clip.mp4');
+  assert.equal(item.whenInMix, 1, 'clipped to the parent window');
+  assert.equal(item.speed, 2);
+  assert.equal(item.playDuration, 6);
+});
+
+test('a transition crossfade becomes gain points every 10 ms including both ends', () => {
+  const windows = new Map([['a', { start: 4, end: 6, gainAt: (t) => (t <= 4 ? 1 : t >= 6 ? 0 : 1 - (t - 4) / 2) }]]);
+  const p = plan([audioClip('a', { startTime: 0, duration: 5, volume: 0.5 })], { transitionAudioWindows: windows });
+  const [item] = p.items;
+  assert.equal(item.playDuration, 6, 'the audible window is extended to the transition end');
+  assert.ok(item.gain.length > 500);
+  assert.deepEqual(item.gain[0], [0, 0.5]);
+  const last = item.gain.at(-1);
+  assert.equal(last[0], 6);
+  assert.equal(last[1], 0);
+  const mid = item.gain.find(([t]) => Math.abs(t - 5) < GAIN_STEP_SECONDS / 2);
+  assert.ok(Math.abs(mid[1] - 0.25) < 1e-6, `gain at 5 s is ${mid[1]}`);
+});
+
+test('muted tracks, zero volume and hidden tracks are left out', () => {
+  const p = buildAudioRenderPlan({
+    entities: [
+      audioClip('muted', { trackId: 'm' }),
+      audioClip('zero', { volume: 0 }),
+      audioClip('hidden', { trackId: 'h' }),
+      audioClip('kept', { trackId: 't1' }),
+    ],
+    exportStartTime: 0,
+    exportDuration: 10,
+    tracks: [track('t1'), track('m', { muted: true }), track('h', { visible: false })],
+    mediaAssets: media,
+  });
+  assert.deepEqual(p.items.map((i) => i.entityId), ['kept']);
+});
+
+test('track volume is part of the item volume', () => {
+  const p = buildAudioRenderPlan({
+    entities: [audioClip('a', { volume: 0.5 })],
+    exportStartTime: 0,
+    exportDuration: 10,
+    tracks: [track('t1', { volume: 0.5 })],
+    mediaAssets: media,
+  });
+  assert.equal(p.items[0].volume, 0.25);
+});
+
+test('a source the media library does not know is listed as unresolved', () => {
+  const p = plan([audioClip('a', { src: 'blob:somewhere/unknown.wav' })]);
+  assert.equal(p.items[0].sourcePath, null);
+  assert.deepEqual(p.unresolved, [{ name: 'a', src: 'blob:somewhere/unknown.wav' }]);
+});
+
+test('the decode window is rounded to the millisecond like the Tauri decode', () => {
+  assert.deepEqual(decodeWindowFor(1.23456, 2), { decodeStart: 1.234, decodeEnd: 3.235 });
+  assert.deepEqual(decodeWindowFor(-0.5, 1), { decodeStart: 0, decodeEnd: 1 });
+});
+
+test('the serialized plan for a five-minute track with 40 clips stays small', () => {
+  const entities = Array.from({ length: 40 }, (_, i) => audioClip(`c${i}`, { startTime: i * 7.5, duration: 7, mediaOffset: i }));
+  const p = buildAudioRenderPlan({ entities, exportStartTime: 0, exportDuration: 300, tracks: [track('t1')], mediaAssets: media });
+  const json = JSON.stringify(serializeRenderPlan(p));
+  assert.equal(p.items.length, 40);
+  assert.ok(json.length < 1024 * 1024, `${json.length} bytes`);
+  assert.ok(!json.includes('"src"'), 'JS-only fields are not sent');
+});

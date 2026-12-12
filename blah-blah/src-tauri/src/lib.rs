@@ -65,6 +65,9 @@ fn unregister_process(sess_id: &str) -> bool {
 
 #[tauri::command]
 fn cancel_process(session_id: String) -> bool {
+    if cancel_audio_render(&session_id) {
+        return true;
+    }
     let child = RUNNING_PROCESSES
         .lock()
         .ok()
@@ -1189,86 +1192,149 @@ async fn verify_sha256(
     Ok(hash_hex.eq_ignore_ascii_case(expected_hash.trim()))
 }
 
-/// Decode `%XX` escapes (as written by `encodeURIComponent`) into UTF-8.
-fn percent_decode(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            index += 3;
-        } else {
-            out.push(bytes[index]);
-            index += 1;
+// ─── Audio render (ADR 0006) ─────────────────────────────────────────────────
+
+/// Cancel flags of running `render_track_audio` calls, by session id.
+static AUDIO_RENDERS: std::sync::Mutex<Option<HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>> =
+    std::sync::Mutex::new(None);
+
+fn cancel_audio_render(session_id: &str) -> bool {
+    let flag = AUDIO_RENDERS
+        .lock()
+        .ok()
+        .and_then(|lock| lock.as_ref().and_then(|map| map.get(session_id).cloned()));
+    match flag {
+        Some(flag) => {
+            flag.store(true, Ordering::Relaxed);
+            true
         }
+        None => false,
     }
-    String::from_utf8(out).ok()
 }
 
-/// Largest chunk `write_vst_cache_chunk` accepts in one call.
-const VST_CACHE_CHUNK_MAX_BYTES: usize = 64 * 1024 * 1024;
-
-/// Write one chunk of a file inside `<app data>/vst-cache`.
-///
-/// The dry audio a VST bounce reads can be over 100 MB for a five-minute
-/// track. Sending that through `plugin-fs` writeFile stalled WebView2 for a
-/// minute and then killed the page; its file-handle `write` managed only
-/// ~1.4 MB/s. A raw-body command moves ~20 MB/s, so the webview sends the file
-/// in chunks here. Headers: `path` (absolute, inside vst-cache) and `append`
-/// ("1" appends, anything else truncates first).
-#[tauri::command]
-fn write_vst_cache_chunk(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<u64, String> {
-    use std::io::Write;
-
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("write_vst_cache_chunk: expected a raw byte body.".to_string());
-    };
-    if bytes.len() > VST_CACHE_CHUNK_MAX_BYTES {
-        return Err("write_vst_cache_chunk: chunk is too large.".to_string());
-    }
-    let header = |name: &str| {
-        request
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-    };
-    // Header values must be ASCII, so the path arrives percent-encoded
-    // (encodeURIComponent) and a non-ASCII user or folder name survives.
-    let encoded = header("path").ok_or("write_vst_cache_chunk: missing path header.")?;
-    let raw_path = percent_decode(&encoded).ok_or("write_vst_cache_chunk: bad path encoding.")?;
-    let path = PathBuf::from(&raw_path);
-    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err("write_vst_cache_chunk: path must be absolute without '..'.".to_string());
-    }
-    let cache_dir = app
+/// `<app data>/vst-cache`, the only folder audio renders may write to.
+fn vst_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to get app data dir: {e}"))?
-        .join("vst-cache");
+        .join("vst-cache"))
+}
+
+/// `path` as a file directly or indirectly inside the VST cache folder.
+fn ensure_in_vst_cache(app: &tauri::AppHandle, path: &std::path::Path, label: &str) -> Result<(), String> {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("{label}: path must be absolute without '..'."));
+    }
     // Compare with the same separators: the webview sends forward slashes.
     let normalize = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
-    let parent = path.parent().ok_or("write_vst_cache_chunk: path has no folder.")?;
+    let cache_norm = normalize(&vst_cache_dir(app)?);
+    let parent = path.parent().ok_or_else(|| format!("{label}: path has no folder."))?;
     let parent_norm = normalize(parent);
-    let cache_norm = normalize(&cache_dir);
-    if !(parent_norm == cache_norm || parent_norm.starts_with(&format!("{cache_norm}/"))) {
-        return Err("write_vst_cache_chunk: path must be inside the VST cache folder.".to_string());
+    if parent_norm == cache_norm || parent_norm.starts_with(&format!("{cache_norm}/")) {
+        Ok(())
+    } else {
+        Err(format!("{label}: path must be inside the VST cache folder."))
     }
-    std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+}
 
-    let append = header("append").as_deref() == Some("1");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(append)
-        .truncate(!append)
-        .open(&path)
-        .map_err(|e| format!("open {}: {e}", path.display()))?;
-    file.write_all(bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    Ok(len)
+/// The bundled ffmpeg: Tauri puts sidecars next to the app executable, named
+/// without the target triple (dev: target/debug/ffmpeg.exe).
+fn bundled_ffmpeg() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Failed to locate the app: {e}"))?;
+    let dir = exe.parent().ok_or("Failed to locate the app folder.")?;
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let path = dir.join(name);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("The bundled ffmpeg was not found at {}.", path.display()))
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct AudioRenderProgressEvent {
+    pub session_id: String,
+    pub progress: f64,
+}
+
+/// Render a Render Plan (built by src/engine/audioRenderPlan.js) to a stereo
+/// float WAV inside the VST cache. The webview sends only the plan; decoding
+/// and mixing run here, off the main thread, so no audio samples cross IPC.
+#[tauri::command]
+async fn render_track_audio(
+    app: tauri::AppHandle,
+    plan: petalo_audio::RenderPlan,
+    out_path: String,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    plan.validate()?;
+    let unresolved = plan.unresolved();
+    if !unresolved.is_empty() {
+        return Err(format!("These clips have no media file on disk: {}", unresolved.join(", ")));
+    }
+    for item in &plan.items {
+        let path = PathBuf::from(item.source_path.as_deref().unwrap_or_default());
+        if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(format!("Clip \"{}\": media path must be absolute without '..'.", item.name));
+        }
+        if !path.is_file() {
+            return Err(format!("Clip \"{}\": media file not found: {}", item.name, path.display()));
+        }
+    }
+    let out = PathBuf::from(&out_path);
+    ensure_in_vst_cache(&app, &out, "render_track_audio")?;
+    let ffmpeg = bundled_ffmpeg()?;
+
+    let session = session_id.unwrap_or_default();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if !session.is_empty() {
+        if let Ok(mut lock) = AUDIO_RENDERS.lock() {
+            lock.get_or_insert_with(HashMap::new).insert(session.clone(), cancel.clone());
+        }
+    }
+
+    let progress_app = app.clone();
+    let progress_session = session.clone();
+    let job_cancel = cancel.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let decoder = petalo_audio::FfmpegDecoder::new(ffmpeg);
+        let mut last = -1.0f64;
+        let mut progress = |value: f64| {
+            if value - last >= 0.02 || value >= 1.0 {
+                last = value;
+                let _ = progress_app.emit(
+                    "audio-render-progress",
+                    AudioRenderProgressEvent { session_id: progress_session.clone(), progress: value },
+                );
+            }
+        };
+        petalo_audio::render_plan(&plan, &decoder, &out, &job_cancel, &mut progress)
+    })
+    .await
+    .map_err(|e| format!("Audio render task failed: {e}"))?;
+
+    if !session.is_empty() {
+        if let Ok(mut lock) = AUDIO_RENDERS.lock() {
+            if let Some(map) = lock.as_mut() {
+                map.remove(&session);
+            }
+        }
+    }
+
+    let report = result.map_err(|error| match error {
+        petalo_audio::RenderError::Cancelled => "Audio render cancelled by user".to_string(),
+        petalo_audio::RenderError::Failed(message) => message,
+    })?;
+    Ok(serde_json::json!({
+        "outPath": out_path,
+        "frames": report.frames,
+        "itemsMixed": report.items_mixed,
+        "itemsSkipped": report.items_skipped,
+        "peak": report.peak,
+        "decodeMs": report.decode_ms as u64,
+        "totalMs": report.total_ms as u64,
+    }))
 }
 
 #[tauri::command]
@@ -1674,7 +1740,7 @@ pub fn run() {
       cancel_process,
       verify_sha256,
       get_app_data_dir,
-      write_vst_cache_chunk,
+      render_track_audio,
       allow_project_dir,
       allow_user_path,
       set_ui_zoom,

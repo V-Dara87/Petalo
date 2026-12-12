@@ -8,8 +8,8 @@
  */
 
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
-import { mixdownAudio } from '../engine/exportRunner';
-import { encodeWavFloat32 } from '../utils/wavEncoder';
+import { buildAudioRenderPlan, serializeRenderPlan } from '../engine/audioRenderPlan';
+import { getTransitionAudioWindows } from '../engine/renderPipeline';
 import {
   absoluteStateFile,
   activeFxSlots,
@@ -119,27 +119,65 @@ async function pluginVersionTokens(slots) {
   return tokens;
 }
 
-/** Bytes per `write_vst_cache_chunk` call. */
-const WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
+function newRenderSession() {
+  try {
+    return `audio-${crypto.randomUUID()}`;
+  } catch {
+    return `audio-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+}
 
 /**
- * Write a file inside the VST cache through the app's raw-body command.
- *
- * A five-minute dry track is over 100 MB. plugin-fs writeFile stalled
- * WebView2 for a minute and then killed the page, so the bounce never
- * finished and the track stayed dry. Raw chunks move about 20 MB/s.
+ * The Render Plan for one track's dry audio, pre-fader: the track at unity,
+ * not muted or soloed. The plan is built from the WHOLE project so a linked
+ * audio clip follows its parent video (window, speed) and transition
+ * crossfades apply, exactly as in export; every other track is skipped.
  */
-async function writeBytes(path, bytes) {
-  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const headers = (append) => ({ path: encodeURIComponent(path), append: append ? '1' : '0' });
-  if (data.length === 0) {
-    await invoke('write_vst_cache_chunk', new Uint8Array(0), { headers: headers(false) });
-    return;
+export function dryTrackPlan({ track, entities, tracks, mediaAssets, exportStartTime, exportDuration, sampleRate }) {
+  const dryTrack = { ...track, volume: 1, muted: false, solo: false, fx: [], fxBypassAll: true };
+  const allTracks = (Array.isArray(tracks) && tracks.length > 0 ? tracks : [track])
+    .map((item) => (item.id === track.id ? dryTrack : { ...item, solo: false }));
+  if (!allTracks.some((item) => item.id === track.id)) allTracks.push(dryTrack);
+  const skipTrackIds = new Set(allTracks.filter((item) => item.id !== track.id).map((item) => item.id));
+  const plan = buildAudioRenderPlan({
+    entities,
+    exportStartTime,
+    exportDuration,
+    sampleRate,
+    tracks: allTracks,
+    transitionAudioWindows: getTransitionAudioWindows({ entities, tracks: allTracks }),
+    mediaAssets,
+    skipTrackIds,
+  });
+  // An entity without a matching track would not be skipped above; keep
+  // strictly this track's audio.
+  const byId = new Map((entities || []).map((entity) => [entity.id, entity]));
+  const items = plan.items.filter((item) => (byId.get(item.entityId)?.trackId || 'track-1') === track.id);
+  return {
+    ...plan,
+    items,
+    unresolved: items.filter((item) => !item.sourcePath).map((item) => ({ name: item.name, src: item.src })),
+  };
+}
+
+/**
+ * Render a plan to `outPath` in Rust (petalo-audio). Only the plan crosses
+ * IPC; decoding and mixing never touch the webview (ADR 0006).
+ */
+async function renderPlanToFile(plan, outPath) {
+  if (plan.unresolved.length > 0) {
+    throw new Error(`These clips have no media file on disk: ${plan.unresolved.map((item) => item.name).join(', ')}`);
   }
-  for (let offset = 0; offset < data.length; offset += WRITE_CHUNK_BYTES) {
-    const chunk = data.subarray(offset, offset + WRITE_CHUNK_BYTES);
-    await invoke('write_vst_cache_chunk', chunk, { headers: headers(offset > 0) });
-  }
+  // Dev builds only: E2E tests check that no audio samples cross IPC.
+  const testLog = globalThis.window?.__PETALO_TEST__ ? (window.__PETALO_TEST__.audioRenderLog ||= []) : null;
+  const started = Date.now();
+  const report = await invoke('render_track_audio', {
+    plan: serializeRenderPlan(plan),
+    outPath,
+    sessionId: newRenderSession(),
+  });
+  testLog?.push({ outPath, items: plan.items.length, ms: Date.now() - started, report });
+  return report;
 }
 
 function trackRange(track, entities) {
@@ -167,6 +205,7 @@ function trackRange(track, entities) {
 export async function bounceTrackFx({
   track,
   entities,
+  tracks = null,
   mediaAssets = [],
   projectFolderHandle,
   sampleRate = 48000,
@@ -207,6 +246,16 @@ export async function bounceTrackFx({
   if (chain.length === 0) return null;
 
   const ownEntities = (entities || []).filter((entity) => entity?.trackId === track.id);
+  const plan = dryTrackPlan({
+    track,
+    entities,
+    tracks,
+    mediaAssets,
+    exportStartTime: renderStart,
+    exportDuration: renderDuration,
+    sampleRate,
+  });
+  if (plan.items.length === 0) return null;
   const plugins = await pluginVersionTokens(track.fx || []);
   const key = await fxCacheKey({
     track,
@@ -217,6 +266,7 @@ export async function bounceTrackFx({
     entities: ownEntities,
     plugins,
     stateToken: (track.fx || []).map((slot) => slot.stateHash || '').join('|'),
+    renderPlan: serializeRenderPlan(plan),
   });
   const cacheDir = await cacheRoot();
   const wetPath = joinPath(cacheDir, `${key}.wav`);
@@ -230,26 +280,14 @@ export async function bounceTrackFx({
     };
   }
 
-  // The bounce is pre-fader: the track's own fader/mute/solo stay in the
-  // preview/export mixer. Clip volume and the track's source clips remain.
-  const dryTrack = { ...track, volume: 1, muted: false, solo: false, fx: [], fxBypassAll: true };
-  const dryBuffer = await mixdownAudio({
-    entities: ownEntities,
-    exportStartTime: renderStart,
-    exportDuration: renderDuration,
-    sampleRate,
-    tracks: [dryTrack],
-    mediaAssets,
-  });
-  if (!dryBuffer) return null;
-
+  // The dry audio is rendered in Rust from the plan; the webview never holds
+  // the samples (a five-minute track is ~113 MB, which killed WebView2).
   await ensureDir(cacheDir);
   const dryPath = joinPath(cacheDir, `${key}.dry.wav`);
   const chainPath = joinPath(cacheDir, `${key}.chain.json`);
-  const left = dryBuffer.getChannelData(0);
-  const right = dryBuffer.numberOfChannels > 1 ? dryBuffer.getChannelData(1) : left;
-  await writeBytes(dryPath, encodeWavFloat32([left, right], sampleRate));
-  await writeBytes(chainPath, new TextEncoder().encode(JSON.stringify(chain)));
+  await renderPlanToFile(plan, dryPath);
+  const fs = await fsApi();
+  await fs.writeTextFile(chainPath, JSON.stringify(chain));
 
   try {
     const result = await processVstChain({
@@ -304,6 +342,7 @@ export async function bounceTracksForExport({
       const result = await bounceTrackFx({
         track,
         entities,
+        tracks,
         mediaAssets,
         projectFolderHandle,
         sampleRate,
@@ -405,27 +444,17 @@ const MONITOR_SECONDS = 20;
  * the playhead when it is over the track's audio, else from the track's start.
  * Returns null (editor opens silent) when the track has no audio.
  */
-async function renderMonitorInput({ track, entities, mediaAssets, playhead, sampleRate }) {
+async function renderMonitorInput({ track, entities, tracks, mediaAssets, playhead, sampleRate }) {
   const range = trackRange(track, entities);
   if (!range) return null;
   const at = Number(playhead) || 0;
   const start = at >= range.start && at < range.end - 1 ? at : range.start;
   const duration = Math.min(MONITOR_SECONDS, range.end - start);
   if (!(duration > 0.2)) return null;
-  const dryTrack = { ...track, volume: 1, muted: false, solo: false, fx: [], fxBypassAll: true };
-  const buffer = await mixdownAudio({
-    entities: (entities || []).filter((entity) => entity?.trackId === track.id),
-    exportStartTime: start,
-    exportDuration: duration,
-    sampleRate,
-    tracks: [dryTrack],
-    mediaAssets,
-  });
-  if (!buffer) return null;
+  const plan = dryTrackPlan({ track, entities, tracks, mediaAssets, exportStartTime: start, exportDuration: duration, sampleRate });
+  if (plan.items.length === 0) return null;
   const path = joinPath(await cacheRoot(), `monitor-${String(track.id).replace(/[^\w-]/g, '_')}.wav`);
-  const left = buffer.getChannelData(0);
-  const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
-  await writeBytes(path, encodeWavFloat32([left, right], sampleRate));
+  await renderPlanToFile(plan, path);
   return path;
 }
 
@@ -435,6 +464,7 @@ export async function editFxSlot({
   track,
   slot,
   entities = null,
+  tracks = null,
   mediaAssets = [],
   playhead = 0,
   sampleRate = 48000,
@@ -448,7 +478,7 @@ export async function editFxSlot({
   // The monitor is a nicety: a track without audio still gets its editor.
   let monitorInput = null;
   if (entities) {
-    monitorInput = await renderMonitorInput({ track, entities, mediaAssets, playhead, sampleRate })
+    monitorInput = await renderMonitorInput({ track, entities, tracks, mediaAssets, playhead, sampleRate })
       .catch((error) => {
         console.warn('VST editor monitor audio could not be prepared:', error);
         return null;
