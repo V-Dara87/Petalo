@@ -12,6 +12,7 @@
 mod backend;
 mod chain;
 mod log;
+mod monitor;
 mod protocol;
 mod wav;
 
@@ -420,8 +421,15 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
         "state-out",
         "title",
         "auto-close-ms",
+        "in",
     ])?;
     let descriptor = descriptor_from_args(args)?;
+    // `--in`: the track's dry audio, looped through the plugin while the
+    // editor is open so analyzers hear it and the author hears the result.
+    let monitor_in = args
+        .get("in")
+        .map(|value| validate_input_file(Path::new(value), "monitor input"))
+        .transpose()?;
     let state = optional_state_arg(args.get("state-in"))?;
     let state_out = validate_output_path(Path::new(args.require("state-out")?), "state output")?;
     let title = args.get("title").unwrap_or("VST3 Editor");
@@ -437,10 +445,23 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
     let backend = TruceRackBackend::new();
     let started = Instant::now();
 
+    let output = match &monitor_in {
+        Some(_) => match monitor::Output::open() {
+            Ok(output) => Some(output),
+            Err(error) => {
+                // Still feed the plugin (silently) so its analysis works.
+                log.event("warn", &format!("editor: no monitor output: {error}"), Some(&descriptor.class_id), None, None);
+                None
+            }
+        },
+        None => None,
+    };
+    let sample_rate = output.as_ref().map_or(48_000, monitor::Output::sample_rate);
+
     let mut plugin = ManuallyDrop::new(backend.load(
         &descriptor,
         state.as_deref(),
-        48_000.0,
+        f64::from(sample_rate),
         1024,
     )?);
     log.event("info", "editor: plugin loaded", Some(&descriptor.class_id), None, None);
@@ -452,6 +473,28 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
     window.resize(info.width, info.height);
     let mut plugin_area = window.plugin_area();
     window.focus();
+
+    let mut monitor = match &monitor_in {
+        Some(path) => match monitor::LoopSource::load(path, sample_rate) {
+            Ok(source) => {
+                log.event(
+                    "info",
+                    &format!("editor: monitoring {} frames at {sample_rate} Hz", source.frames()),
+                    Some(&descriptor.class_id),
+                    None,
+                    None,
+                );
+                Some(monitor::Monitor::new(source, output, sample_rate))
+            }
+            Err(error) => {
+                log.event("warn", &format!("editor: monitor input unusable: {error}"), Some(&descriptor.class_id), None, None);
+                None
+            }
+        },
+        None => None,
+    };
+    let monitor_audible = monitor.as_ref().map_or(false, monitor::Monitor::is_audible);
+    let mut monitor_fed = false;
 
     if auto_close_ms > 0 {
         let hwnd = window.close_hwnd();
@@ -480,6 +523,22 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
     };
     while editor_window::pump_one() {
         backend.editor_idle(&mut plugin);
+
+        if let Some(active) = monitor.as_mut() {
+            let fed = active.pump(|in_l, in_r, out_l, out_r| {
+                backend
+                    .process_block(&mut plugin, in_l, in_r, out_l, out_r, f64::from(sample_rate), 1024)
+                    .map_err(|error| error.message)
+            });
+            match fed {
+                Ok(()) => monitor_fed = true,
+                Err(error) => {
+                    log.event("warn", &format!("editor: monitor stopped: {error}"), Some(&descriptor.class_id), None, None);
+                    active.silence();
+                    monitor = None;
+                }
+            }
+        }
 
         // A plugin that asked its frame for a new size wins, and it also
         // resizes the view itself through `onSize`. Otherwise a size the user
@@ -511,6 +570,9 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
         }
     }
     log.event("info", "editor: window loop ended", Some(&descriptor.class_id), None, None);
+    if let Some(mut active) = monitor.take() {
+        active.silence();
+    }
     backend.close_editor(&mut plugin);
     drop(window);
     log.event("info", "editor: plugin view closed", Some(&descriptor.class_id), None, None);
@@ -539,6 +601,12 @@ fn cmd_editor(args: &Args, log: &mut Log) -> CliResult<()> {
             "resizable": info.resizable,
             "stateBytes": saved.len(),
             "stateOut": state_out.to_string_lossy(),
+            "monitor": {
+                "requested": monitor_in.is_some(),
+                "fed": monitor_fed,
+                "audible": monitor_audible,
+                "sampleRate": sample_rate,
+            },
         }),
     );
     Ok(())
@@ -868,7 +936,7 @@ fn print_help() {
                                  [--sample-rate <n>] [--block-size 1024] [--tail-max-ms 5000]\n\
            vsthost-spike state --plugin <abs .vst3> --class-id <cid>\n\
                                --state-in <abs file|none> --state-out <abs file>\n\
-           vsthost-spike editor --plugin <abs .vst3> --class-id <cid>\n\
+           vsthost-spike editor --plugin <abs .vst3> --class-id <cid> [--in <abs wav>]\n\
                                 --state-in <abs file|none> --state-out <abs file> [--title <text>]\n\
                                 [--auto-close-ms <n>]\n\
            vsthost-spike impulse --plugin <abs .vst3> --class-id <cid> [--sample-rate 48000]\n\

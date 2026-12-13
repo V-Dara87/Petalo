@@ -92,12 +92,19 @@ export async function runVstHost(args, { sessionId = newSessionId(), timeoutMs =
     timer = setTimeout(() => { cancelVstHost(sessionId); }, timeoutMs);
   }
 
+  // Dev builds only: E2E tests read this list (see devTestHooks.js).
+  const testLog = globalThis.window?.__PETALO_TEST__ ? (window.__PETALO_TEST__.vstLog ||= []) : null;
+  const logEntry = testLog ? { args, startedAt: Date.now() } : null;
+  if (logEntry) testLog.push(logEntry);
+
   try {
     const stdout = await invoke('run_vsthost', { args, sessionId });
     const parsed = parseVstHostOutput(stdout);
+    if (logEntry) Object.assign(logEntry, { endedAt: Date.now(), result: parsed.result, error: parsed.error?.message || null });
     if (parsed.error) throw parsed.error;
     return { ...parsed, stdout, sessionId };
   } catch (error) {
+    if (logEntry && !logEntry.endedAt) Object.assign(logEntry, { endedAt: Date.now(), error: String(error?.message || error) });
     if (error instanceof VstHostError) throw error;
     throw new VstHostError(String(error?.message || error), 'VSTHOST_PROCESS_FAILED');
   } finally {
@@ -170,7 +177,7 @@ export async function capturePluginState({ pluginPath, classId, stateFile }) {
   return result;
 }
 
-export async function openPluginEditor({ pluginPath, classId, stateFile, stateOut, title }) {
+export async function openPluginEditor({ pluginPath, classId, stateFile, stateOut, title, monitorInput }) {
   const args = [
     'editor',
     '--plugin', pluginPath,
@@ -179,6 +186,13 @@ export async function openPluginEditor({ pluginPath, classId, stateFile, stateOu
   ];
   if (stateFile) args.push('--state-in', stateFile);
   if (title) args.push('--title', title);
+  // Looped through the plugin while the editor is open, so analyzers (VEA's
+  // voice detection) hear the track and the author hears each change.
+  if (monitorInput) args.push('--in', monitorInput);
+  // E2E tests set this so an editor window closes by itself (dev builds only;
+  // the hooks object does not exist in a production build).
+  const autoCloseMs = Number(globalThis.window?.__PETALO_TEST__?.vstEditorAutoCloseMs);
+  if (autoCloseMs > 0) args.push('--auto-close-ms', String(Math.round(autoCloseMs)));
   const { result } = await runVstHost(args, { onProgress: null });
   if (!result) throw new VstHostError('VST editor returned no result.', 'VSTHOST_BAD_OUTPUT');
   return result;

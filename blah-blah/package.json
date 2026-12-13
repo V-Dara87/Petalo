@@ -22,12 +22,15 @@
     "bench": "node perf/bench/timeline.bench.mjs",
     "perf:e2e": "node perf/e2e/perf.mjs",
     "e2e": "node --test perf/e2e/timeline.e2e.mjs",
+    "e2e:vst": "node --test --test-concurrency=1 perf/e2e/vst.e2e.mjs",
+    "e2e:audio-parity": "node --test perf/e2e/audio-parity.e2e.mjs",
     "trace": "node perf/tools/analyze-trace.mjs",
     "preview": "vite preview",
     "sidecars": "node scripts/download-sidecars.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "e2e:export": "node --test --test-concurrency=1 perf/e2e/export.e2e.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",
@@ -45,6 +48,7 @@
     "esbuild-wasm": "^0.28.2",
     "gl-transitions": "^1.71.0",
     "lucide-react": "^1.37.0",
+    "mediabunny": "^1.66.7",
     "mp4-muxer": "^5.2.2",
     "prettier": "^3.10.1",
     "react": "^19.2.8",

@@ -283,7 +283,7 @@ export function App() {
     handleAddPrefabToTimeline, handleAddMediaToTimeline,
     handleSplitVideoAndAudio,
     handleDropItemOnTrack, handleAttachScriptToEntity,
-    handleAddTrack, handleUpdateTrack, handleDeleteTrack,
+    handleAddTrack, handleInsertTrack, handleUpdateTrack, handleDeleteTrack,
     handleSaveAsPrefab, handleUpdatePrefab, handleMovePrefab, handleMoveScript,
     handleRemovePrefab, handleCreateScript, handleRemoveScript, handleRenameScript, handleSaveScript,
     handleSetScriptOrigin,
@@ -697,7 +697,7 @@ export function App() {
     handleDeleteEntity: isPrefabMode ? prefabEntityActions.handleDeleteEntity : handleDeleteEntity,
     handleSplitEntity: isPrefabMode ? prefabEntityActions.handleSplitEntity : handleSplitEntity,
     handleSaveAsPrefab,
-    handleUpdateTrack, handleDeleteTrack, handleAddTrack,
+    handleUpdateTrack, handleDeleteTrack, handleAddTrack, handleInsertTrack,
     handleAddEmptyClip: isPrefabMode ? prefabEntityActions.handleAddEmptyClip : handleAddEmptyClip,
     handleAddTransitionClip: isPrefabMode ? prefabEntityActions.handleAddTransitionClip : handleAddTransitionClip,
     handleDropItemOnTrack: handleDropItemOnTrackAnySource,
@@ -753,7 +753,7 @@ export function App() {
     setSelectedEntityId, setAutoKeyEnabled, setSnappingEnabled, undo, redo,
     isPrefabMode, prefabEntityActions, handleUpdateEntity, handleUpdateClips, handleDuplicateClips,
     editorPlaybackHandlers, handleDeleteEntity, handleSplitEntity, handleSaveAsPrefab,
-    handleUpdateTrack, handleDeleteTrack, handleAddTrack, handleAddEmptyClip, handleAddTransitionClip,
+    handleUpdateTrack, handleDeleteTrack, handleAddTrack, handleInsertTrack, handleAddEmptyClip, handleAddTransitionClip,
     handleDropItemOnTrackAnySource, handleAttachScriptToEntity,
     handleEnterPrefabMode, handleExitPrefabMode, handleSaveCurrentPrefab,
     handleSyncPrefabToSceneInstances, handleDetachPrefab, handleRevertToPrefab, handleApplyToPrefab,
@@ -830,6 +830,8 @@ export function App() {
   // Dev builds only: lets the E2E tools (perf/e2e) read editor state.
   useEffect(() => registerDevTestHook('editor', {
     getState: () => editorStore.getState(),
+    // The export benchmark renders a fixed slice of a real project.
+    setExportRange,
   }), [editorStore]);
 
   if (screen === 'hub') {

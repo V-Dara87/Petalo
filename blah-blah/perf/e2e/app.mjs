@@ -18,7 +18,7 @@
  * first one's (non-debuggable) process.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { writeSyntheticProject } from '../fixtures/syntheticProject.mjs';
@@ -127,14 +127,18 @@ function ensureAppBuilt({ build, log }) {
  * @param {boolean} [options.quiet=false]
  * @returns {Promise<{ page, browser, project, close: () => Promise<void> }>}
  */
-export async function launchApp({ preset = 'medium', port = 9333, build = false, prod = false, quiet = false } = {}) {
+export async function launchApp({ preset = 'medium', port = 9333, build = false, prod = false, quiet = false, projectFile = null } = {}) {
   const log = quiet ? () => {} : (msg) => console.log(`[e2e] ${msg}`);
   if (process.platform !== 'win32') {
     log('Warning: only tested on Windows (WebView2). Other platforms need a different debugger setup.');
   }
 
-  const project = await writeSyntheticProject(path.join(PERF_ROOT, '.tmp', 'projects', preset), { preset });
-  log(`Project: ${project.projectFile} (${project.stats.entities} clips)`);
+  // `projectFile` opens an existing project (e.g. a copy of a real one)
+  // instead of generating the synthetic fixture.
+  const project = projectFile
+    ? { projectFile, stats: null }
+    : await writeSyntheticProject(path.join(PERF_ROOT, '.tmp', 'projects', preset), { preset });
+  log(`Project: ${project.projectFile}${project.stats ? ` (${project.stats.entities} clips)` : ''}`);
 
   ensureAppBuilt({ build, log });
   const vite = prod ? await startProductionServer({ log }) : await ensureDevServer({ log });
@@ -144,9 +148,12 @@ export async function launchApp({ preset = 'medium', port = 9333, build = false,
   }
 
   log('Launching the app…');
+  // E2E_APP_LOG=<file> keeps the app's stdout/stderr (Rust panics, sidecar
+  // errors) when a test needs to know why the app went away.
+  const appLog = process.env.E2E_APP_LOG ? openSync(process.env.E2E_APP_LOG, 'w') : 'ignore';
   const app = spawn(APP_EXE, [project.projectFile], {
     cwd: TAURI_DIR,
-    stdio: 'ignore',
+    stdio: ['ignore', appLog, appLog],
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
   });
 
@@ -175,7 +182,9 @@ export async function launchApp({ preset = 'medium', port = 9333, build = false,
     await page.waitForFunction(
       () => Boolean(window.__PETALO_TEST__?.timeline && window.__PETALO_TEST__?.editor && document.querySelector('.timeline-canvas-layer canvas')),
       null,
-      { timeout: 60_000 },
+      // A cold Vite dev server (first run after a change) takes 45-70 s to
+      // serve the editor; 60 s made the first E2E run of a session flaky.
+      { timeout: 120_000 },
     );
     // Let waveforms decode and the first frames settle.
     await page.waitForTimeout(1500);

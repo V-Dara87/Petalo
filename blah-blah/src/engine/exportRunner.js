@@ -35,7 +35,6 @@ import {
   computeActiveEntitiesAtTime,
   resolveTransitionFramePlan,
   getTransitionAudioWindows,
-  resolveTransitionAudioForEntity,
 } from './renderPipeline.js';
 import { isScriptComponent, isVideoEntity, isAudioEntity } from './ecs.js';
 import { is3DShape, drawShape3D } from './geometry3d.js';
@@ -48,11 +47,13 @@ import {
   buildBlurSamples,
 } from './motionBlur.js';
 import { getSharedGLTransitionRenderer } from './glTransitions.js';
-import { resolveEffectiveVolume, findEntityTrack } from '../utils/trackAudio.js';
+import { resolveEffectiveVolume } from '../utils/trackAudio.js';
 import { timeStretchChannels } from '../utils/timeStretch.js';
+import { buildAudioRenderPlan } from './audioRenderPlan.js';
 import { runFfmpeg } from '../services/ffmpegRunner.js';
 import { isTauri, joinPath, ensureDir, removeFileIfExists, statFile, readFileChunks } from '../services/tauriFsAdapter.js';
 import { exportTempFileName } from '../services/exportFileStream.js';
+import { createSequentialSourcePool } from './sequentialVideoReader.js';
 import {
   resolveTextRendererText,
   cssFontFamily,
@@ -290,13 +291,30 @@ export async function pickAvcCodec({ width, height, framerate, bitrate }) {
   );
 }
 
-export function createVideoFrameProvider() {
-  const videos = new Map(); // entityId -> HTMLVideoElement
+/**
+ * `sequential: true` (the export frame loop) decodes each clip in order with
+ * WebCodecs (sequentialVideoReader.js) instead of seeking a <video> per frame;
+ * a source it cannot decode falls back to the <video> element. Single-frame
+ * captures keep the default <video> path: they seek once anyway.
+ */
+export function createVideoFrameProvider({ sequential = false } = {}) {
+  const videos = new Map(); // entityId -> HTMLVideoElement | SequentialVideoReader
+  const readers = new Set();
+  const pool = sequential ? createSequentialSourcePool() : null;
  
   return {
     /** Create (if needed) and fully preload one <video> per entity, up front. */
     async preload(entityId, src) {
       if (videos.has(entityId)) return videos.get(entityId);
+
+      if (sequential) {
+        const reader = await pool.open(src);
+        if (reader) {
+          videos.set(entityId, reader);
+          readers.add(reader);
+          return reader;
+        }
+      }
  
       const video = document.createElement('video');
       video.crossOrigin = 'anonymous';
@@ -331,6 +349,10 @@ export function createVideoFrameProvider() {
      */
     async seekTo(entityId, src, videoComp, localTime, playbackRate = 1) {
       const video = videos.get(entityId) || (await this.preload(entityId, src));
+      if (readers.has(video)) {
+        await video.frameAt(localTime);
+        return;
+      }
       video.playbackRate = playbackRate;
       const clamped = Math.max(0, Math.min(localTime, video.duration || localTime));
  
@@ -342,8 +364,26 @@ export function createVideoFrameProvider() {
       await seeked;
     },
  
+    /**
+     * What to draw for this entity: its <video> element, or the sequential
+     * reader's canvas (same videoWidth/videoHeight contract for the code that
+     * draws it).
+     */
+    /**
+     * Sequential readers of entities not in `keepIds` give back their decoder
+     * and queued frames (they restart when the clip is drawn again).
+     */
+    async releaseExcept(keepIds) {
+      const jobs = [];
+      for (const [id, video] of videos) {
+        if (readers.has(video) && !keepIds.has(id)) jobs.push(video.release());
+      }
+      await Promise.all(jobs);
+    },
+
     getVideoElement(entityId) {
-      return videos.get(entityId) || null;
+      const video = videos.get(entityId) || null;
+      return video && readers.has(video) ? video.canvas : video;
     },
 
     /**
@@ -396,11 +436,17 @@ export function createVideoFrameProvider() {
  
     disposeAll() {
       for (const video of videos.values()) {
+        if (readers.has(video)) {
+          video.dispose();
+          continue;
+        }
         video.pause();
         video.removeAttribute('src');
         video.load();
       }
       videos.clear();
+      readers.clear();
+      pool?.dispose();
     },
   };
 }
@@ -738,8 +784,8 @@ export async function drawExportFrame({
                 presetId: transitionState.presetId,
                 customGlsl: transitionState.customGlsl,
                 params: transitionState.params,
-                width: video.videoWidth || W,
-                height: video.videoHeight || H,
+                width: video.videoWidth || video.width || W,
+                height: video.videoHeight || video.height || H,
               });
               if (glCanvas) {
                 mediaToDraw = glCanvas;
@@ -827,24 +873,32 @@ export async function drawExportFrame({
               allEntities: entities,
               allAssets: mediaAssets,
             });
-            await drawCanvasContainerContents(target, container, overlayTransform, drawW, drawH, pivotBase);
+            try {
+              await drawCanvasContainerContents(target, container, overlayTransform, drawW, drawH, pivotBase);
+            } catch (err) {
+              throw nameTaintedClip(err, entity);
+            }
           } else if (kind === 'react') {
             const CompiledComponent = getCompiledReactComponent(scriptDef.code);
             if (typeof CompiledComponent === 'function') {
               const container = canvasContainers.getContainer(entity.id, comp.scriptId);
-              await drawReactComponentContents({
-                ctx: target,
-                container,
-                Component: CompiledComponent,
-                props: comp.props || {},
-                localTime,
-                duration: entity.duration,
-                fps,
-                transform: overlayTransform,
-                width: drawW,
-                height: drawH,
-                pivotBase,
-              });
+              try {
+                await drawReactComponentContents({
+                  ctx: target,
+                  container,
+                  Component: CompiledComponent,
+                  props: comp.props || {},
+                  localTime,
+                  duration: entity.duration,
+                  fps,
+                  transform: overlayTransform,
+                  width: drawW,
+                  height: drawH,
+                  pivotBase,
+                });
+              } catch (err) {
+                throw nameTaintedClip(err, entity);
+              }
             }
           }
         }
@@ -1145,8 +1199,8 @@ function fitVideoToFrameCanvas(existing, video, W, H) {
   const c = canvas.getContext('2d');
   c.fillStyle = '#000000';
   c.fillRect(0, 0, cw, ch);
-  const mw = video.videoWidth || cw;
-  const mh = video.videoHeight || ch;
+  const mw = video.videoWidth || video.width || cw;
+  const mh = video.videoHeight || video.height || ch;
   const scale = Math.min(cw / mw, ch / mh);
   const dw = mw * scale;
   const dh = mh * scale;
@@ -1497,16 +1551,46 @@ function snapshotCanvas(canvasEl) {
   const w = canvasEl.width;
   const h = canvasEl.height;
   if (!w || !h) return null;
+  let copy;
   try {
-    const copy = document.createElement('canvas');
+    copy = document.createElement('canvas');
     copy.width = w;
     copy.height = h;
     copy.getContext('2d').drawImage(canvasEl, 0, 0);
-    return copy;
   } catch (err) {
     console.warn('Export: failed to snapshot <canvas>:', err);
     return null;
   }
+  // A script that drew a media file loaded without CORS (e.g. `new Image()`
+  // with an asset URL and no crossOrigin) leaves its canvas "tainted". Drawing
+  // it would taint the export canvas too, and the encoder then fails with a
+  // bare "VideoFrames can't be created from tainted sources". Fail here with
+  // an error the script author can act on instead.
+  try {
+    copy.getContext('2d').getImageData(0, 0, 1, 1);
+  } catch {
+    throw new TaintedScriptCanvasError();
+  }
+  return copy;
+}
+
+export class TaintedScriptCanvasError extends Error {
+  constructor(clipName) {
+    super(
+      (clipName ? `Script clip "${clipName}"` : 'A script clip') +
+        ' drew an image or video loaded without CORS, so it cannot be exported. ' +
+        "In the script, load images with `await props.<asset>.loadImage()` " +
+        "or set `img.crossOrigin = 'anonymous'` before `img.src`."
+    );
+    this.name = 'TaintedScriptCanvasError';
+  }
+}
+
+function nameTaintedClip(err, entity) {
+  if (err instanceof TaintedScriptCanvasError) {
+    return new TaintedScriptCanvasError(entity?.name || entity?.id);
+  }
+  return err;
 }
  
 // ---------------------------------------------------------------------------
@@ -1569,10 +1653,15 @@ async function urlToDataUri(url) {
 // Font-face CSS embedded into the snapshot so script text uses the same
 // fonts as the preview (an SVG <img> can't see the page's @font-face rules).
 let fontCssPromise = null;
-async function getEmbeddedFontCss() {
+/**
+ * Every @font-face rule of the page with its fonts embedded as data: URIs,
+ * as [{ family, css }]. Built once per export session (see
+ * clearExportDomCaches); a snapshot then embeds only the families it uses.
+ */
+async function getEmbeddedFontFaces() {
   if (fontCssPromise) return fontCssPromise;
   fontCssPromise = (async () => {
-    const chunks = [];
+    const faces = [];
     for (const sheet of Array.from(document.styleSheets)) {
       let rules;
       try {
@@ -1598,18 +1687,45 @@ async function getEmbeddedFontCss() {
           const data = await urlToDataUri(abs);
           if (data) css = css.split(m[0]).join(`url("${data}")`);
         }
-        chunks.push(css);
+        const family = (rule.style?.getPropertyValue('font-family') || '').trim().replace(/^["']|["']$/g, '');
+        faces.push({ family, css });
       }
     }
-    return chunks.join('\n');
-  })().catch(() => '');
+    return faces;
+  })().catch(() => []);
   return fontCssPromise;
+}
+
+/**
+ * Font CSS for one snapshot: only the @font-face rules whose family appears
+ * in the markup. Embedding every font (CJK fonts are megabytes each) into
+ * every frame's SVG made each snapshot slow to build and to decode.
+ */
+async function getEmbeddedFontCss(markup) {
+  const faces = await getEmbeddedFontFaces();
+  return faces
+    .filter((face) => !face.family || markup.includes(face.family))
+    .map((face) => face.css)
+    .join('\n');
+}
+
+// Snapshots keyed by their exact SVG input. Script DOM such as subtitles or a
+// title card is identical for many consecutive frames, so the decoded image
+// is reused instead of re-encoding and re-decoding the SVG every frame.
+const SNAPSHOT_CACHE_LIMIT = 16;
+const snapshotCache = new Map();
+function rememberSnapshot(key, img) {
+  snapshotCache.set(key, img);
+  if (snapshotCache.size > SNAPSHOT_CACHE_LIMIT) {
+    snapshotCache.delete(snapshotCache.keys().next().value);
+  }
 }
  
 /** Drop the cached font CSS (e.g. when the project's fonts may have changed). */
 export function clearExportDomCaches() {
   fontCssPromise = null;
   dataUriCache.clear();
+  snapshotCache.clear();
 }
  
 /**
@@ -1723,7 +1839,15 @@ async function rasterizeDomToImage(element, { hideCanvases }) {
  
     const serializer = new XMLSerializer();
     const markup = serializer.serializeToString(root);
-    const fontCss = await getEmbeddedFontCss();
+    const cacheKey = `${w}x${h}|${markup}`;
+    const cached = snapshotCache.get(cacheKey);
+    if (cached) {
+      // Refresh its place in the LRU order.
+      snapshotCache.delete(cacheKey);
+      snapshotCache.set(cacheKey, cached);
+      return cached;
+    }
+    const fontCss = await getEmbeddedFontCss(markup);
  
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
@@ -1748,6 +1872,7 @@ async function rasterizeDomToImage(element, { hideCanvases }) {
         // onload already fired; drawImage will still work
       }
     }
+    rememberSnapshot(cacheKey, img);
     return img;
   } catch (err) {
     console.warn('Export: DOM snapshot of script output failed:', err);
@@ -2104,136 +2229,6 @@ export function clearExportAudioCache() {
   decodedBufferSeconds = 0;
 }
 
-/**
- * Resolve the on-disk path of a clip's media source from the project's media
- * library, so the Tauri windowed decode can hand it to FFmpeg. Matches on URL
- * first (the convention the rest of the app uses), then on file name — clips
- * can hold a URL that predates a blob -> disk re-point.
- */
-function resolveSourcePath(src, mediaAssets) {
-  if (!src || !Array.isArray(mediaAssets) || mediaAssets.length === 0) return null;
-  const exact = mediaAssets.find((a) => a?.url === src);
-  if (exact?.path) return exact.path;
-  const tail = (s) => String(s || '').split(/[/\\]/).pop();
-  const byName = mediaAssets.find((a) => a?.url && tail(a.url) === tail(src));
-  return byName?.path || null;
-}
-
-/** Media-library duration for a source URL, when the library knows it. */
-function resolveSourceDuration(src, mediaAssets) {
-  if (!src || !Array.isArray(mediaAssets)) return 0;
-  const exact = mediaAssets.find((a) => a?.url === src);
-  return Number.isFinite(exact?.duration) ? exact.duration : 0;
-}
- 
-/**
- * The time window in which an entity is actually audible in the live
- * preview, or null if it never is.
- *
- * The preview only plays audio for entities that pass computeActiveEntitiesAtTime
- * (renderPipeline.js): the entity AND every ancestor must be active, sit on a
- * visible + unlocked track, and be inside their own clip window. That
- * intersection of windows is computed here so the export mixes exactly the
- * same audio — previously a clip on a hidden/locked track, or one outliving
- * its parent, was silent in the preview but still exported.
- *
- * TransitionClip extension (Step 5): a clip that is the A or B side of a
- * valid transition keeps playing past its own [startTime, startTime +
- * duration) for the length of the transition — that's the whole point of
- * "both sides keep playing under the blend" (Step 4's preview behaviour;
- * this brings export audio in line with it). `transitionAudioWindows` is
- * getTransitionAudioWindows()'s per-entity map; when the entity (or its
- * video parent, for an AudioSource child clip) is a transition side, its
- * intersected window is UNIONED with the transition's extension rather than
- * narrowed by it — the transition window is additional audible time, not a
- * competing constraint from the same ancestor chain.
- */
-function resolveAudibleWindow(entity, entityMap, trackMap, transitionAudioWindows) {
-  let start = -Infinity;
-  let end = Infinity;
-  const visited = new Set();
-  let curr = entity;
-  while (curr) {
-    if (visited.has(curr.id)) break; // cycle guard
-    visited.add(curr.id);
-    if (curr.active === false) return null;
-    const track = trackMap.get(curr.trackId);
-    if (track && (!track.visible || track.locked)) return null;
-    start = Math.max(start, curr.startTime);
-    end = Math.min(end, curr.startTime + curr.duration);
-    if (!curr.parentId) break;
-    curr = entityMap.get(curr.parentId);
-  }
-  if (!(end > start)) return null;
- 
-  const transitionAudio = resolveTransitionAudioForEntity(entity, transitionAudioWindows, entityMap);
-  if (transitionAudio) {
-    start = Math.min(start, transitionAudio.start);
-    end = Math.max(end, transitionAudio.end);
-  }
-  return { start, end };
-}
- 
-/**
- * Collect every entity that contributes audio to the export: entities with
- * an AudioSource component, or a VideoRenderer component with volume > 0
- * (a video clip may mute its own VideoRenderer and pair it with a
- * separate AudioSource entity — but a project is free to just leave a
- * video's own volume up instead).
- * Only entities that overlap the export's [start, start+duration) window at
- * all are included; per-entity trims for partial-overlap clips are handled
- * by the caller when scheduling.
- *
- * Also filters out anything on a track that's fully silenced by the mixer
- * (muted, or every track soloed elsewhere) via resolveEffectiveVolume — see
- * utils/trackAudio.js. This is only an early skip so a track-silenced clip
- * never gets decoded at all; the real per-clip gain (including the track
- * multiplier) is computed again in mixdownAudio below, since a track's
- * volume can be anywhere in (0, 1] and isn't just an on/off skip.
- *
- * `transitionAudioWindows` (Step 5, getTransitionAudioWindows() in
- * renderPipeline.js) is threaded through to resolveAudibleWindow so a clip
- * that is the A/B side of a valid TransitionClip — or the AudioSource child
- * of one — has its audible window extended to cover the transition. Each
- * returned source also carries `gainAt`: a 0..1 crossfade function of
- * timeline time (identity/`null` outside any transition), so mixdownAudio
- * can fade this clip's gain the same way its picture blends. Callers with
- * no transition clips in the project pass an empty map and every source's
- * `gainAt` is null, matching prior behaviour exactly.
- */
-function collectAudioSources({ entities, exportStartTime, exportDuration, tracks = [], transitionAudioWindows = new Map(), skipTrackIds = null }) {
-  const exportEndTime = exportStartTime + exportDuration;
-  const entityMap = new Map((entities || []).map((e) => [e.id, e]));
-  const trackMap = new Map((tracks || []).map((t) => [t.id, t]));
-  const sources = [];
- 
-  for (const entity of entities) {
-    const window = resolveAudibleWindow(entity, entityMap, trackMap, transitionAudioWindows);
-    if (!window) continue;
-    if (window.end <= exportStartTime || window.start >= exportEndTime) continue;
- 
-    const track = findEntityTrack(entity, tracks);
-    if (track && skipTrackIds?.has(track.id)) continue;
-    if (resolveEffectiveVolume(1, track, tracks) <= 0) continue;
- 
-    const audioComp = entity.components?.find((c) => c.type === 'AudioSource');
-    const videoComp = entity.components?.find((c) => c.type === 'VideoRenderer');
- 
-    // The crossfade envelope (if any) for THIS entity — or its video
-    // parent, for an AudioSource child clip (same fallback as the window
-    // extension above) — so a clip's paired audio fades along with it.
-    const transitionAudio = resolveTransitionAudioForEntity(entity, transitionAudioWindows, entityMap);
-    const gainAt = transitionAudio ? transitionAudio.gainAt : null;
- 
-    if (audioComp && (audioComp.src || entity.src) && (audioComp.volume ?? 1) > 0) {
-      sources.push({ entity, comp: audioComp, src: audioComp.src || entity.src, window, gainAt });
-    } else if (videoComp && videoComp.src && (videoComp.volume ?? 0) > 0) {
-      sources.push({ entity, comp: videoComp, src: videoComp.src, window, gainAt });
-    }
-  }
- 
-  return sources;
-}
  
 /**
  * Render a single deterministic stereo mixdown of every audio-bearing
@@ -2272,75 +2267,30 @@ export async function mixdownAudio({
   // regular mixdown never double-counts a processed track.
   skipTrackIds = null,
 }) {
-  const sources = collectAudioSources({ entities, exportStartTime, exportDuration, tracks, transitionAudioWindows, skipTrackIds });
-  if (sources.length === 0) return null;
- 
-  const totalFrames = Math.max(1, Math.ceil(exportDuration * sampleRate));
-  const offlineCtx = new OfflineAudioContext(2, totalFrames, sampleRate);
- 
-  // ── Timing pass (synchronous) ───────────────────────────────────────────
-  // Everything that decides WHICH range of which source is needed is computed
-  // here, once: the decode pass below needs that window, and the scheduling
-  // pass after it must not recompute it (one definition, so the decoded
-  // window and the scheduled offset can never drift apart).
+  // What is heard where comes from the Render Plan (audioRenderPlan.js),
+  // the same plan the Rust renderer uses for the Wet Bounce, so both mix the
+  // same sources. This function only schedules it with Web Audio.
   //
-  // Effective rate = AudioSource.speed (content rate inside the clip) ×
-  // Transform.speed (clip-level rate), matching how the live preview
-  // computes media rate (EntityRenderer.jsx) and the video frame provider's
-  // playbackRate. NOTE (Work C scope constraint): the mixdown is ONE static
-  // render over the whole export window, so only the raw component values can
-  // apply — a Transform.speed that is itself keyframe-animated or
-  // script-driven can't be followed here. Video frames and live preview
-  // resolve speed per frame; audio export uses the static value. Volume goes
-  // through an (offline) GainNode below, which — unlike
-  // HTMLMediaElement.volume — accepts boosts above 1.0 unchanged, so loud
-  // clips export loud.
-  const prepared = [];
-  for (const { entity, comp, src, window, gainAt } of sources) {
-    const localTransformSpeed = entity.components?.find((c) => c.type === 'Transform')?.speed;
-    const parentTransformSpeed = entity.parentId
-      ? entities?.find((e) => e.id === entity.parentId)?.components?.find((c) => c.type === 'Transform')?.speed
-      : undefined;
-    const transformSpeed = localTransformSpeed ?? parentTransformSpeed ?? 1;
-    const speed = (comp.speed || 1) * transformSpeed;
-    const mediaOffset = comp.mediaOffset || 0;
-    const clipVolume = comp.volume ?? 1;
-    const track = findEntityTrack(entity, tracks);
-    const volume = resolveEffectiveVolume(clipVolume, track, tracks);
-    if (volume <= 0) continue;
- 
-    // Same clamped-overlap math as the video seek path: figure out what
-    // slice of this entity's audible window actually falls inside the
-    // export window, then map that back to a source offset via
-    // mediaOffset + speed, exactly like scrubbing would.
-    const entityStart = entity.startTime;
-    const clipStart = Math.max(window.start, exportStartTime);
-    const clipEnd = Math.min(window.end, exportStartTime + exportDuration);
-    if (clipEnd <= clipStart) continue;
- 
-    const whenInMix = clipStart - exportStartTime;
-    const localTimeAtClipStart = clipStart - entityStart;
-    const sourceOffset = mediaOffset + localTimeAtClipStart * speed;
-    const playDuration = (clipEnd - clipStart) * speed;
-    if (!(playDuration > 0)) continue;
+  // Effective rate = AudioSource.speed x Transform.speed, matching the live
+  // preview (EntityRenderer.jsx). NOTE: the mixdown is ONE static render, so
+  // a keyframed or script-driven Transform.speed is read at its raw value.
+  // Volume goes through an offline GainNode, which (unlike
+  // HTMLMediaElement.volume) accepts boosts above 1.0 unchanged.
+  const plan = buildAudioRenderPlan({
+    entities,
+    exportStartTime,
+    exportDuration,
+    sampleRate,
+    tracks,
+    transitionAudioWindows,
+    mediaAssets,
+    skipTrackIds,
+  });
+  if (plan.items.length === 0) return null;
 
-    prepared.push({
-      entity,
-      comp,
-      src,
-      window,
-      gainAt,
-      speed,
-      clipStart,
-      clipEnd,
-      whenInMix,
-      sourceOffset,
-      playDuration,
-      volume,
-      sourcePath: resolveSourcePath(src, mediaAssets),
-      sourceDuration: resolveSourceDuration(src, mediaAssets),
-    });
-  }
+  const totalFrames = plan.frames;
+  const offlineCtx = new OfflineAudioContext(2, totalFrames, sampleRate);
+  const prepared = plan.items.map((item) => ({ ...item, entity: { name: item.name } }));
  
   // ── Decode pass: one WINDOW per clip ───────────────────────────────────
   // Each clip decodes only [sourceOffset, sourceOffset + playDuration) of its
@@ -2369,7 +2319,7 @@ export async function mixdownAudio({
  
   for (const item of decoded) {
     if (!item) continue;
-    const { buffer, gainAt, speed, clipStart, clipEnd, whenInMix, sourceOffset, playDuration, volume, windowStartSec } = item;
+    const { buffer, gain, speed, whenInMix, sourceOffset, playDuration, volume, windowStartSec } = item;
 
     // Absolute source time -> position INSIDE this windowed buffer. For the
     // whole-file browser fallback windowStartSec is 0, so this is exactly the
@@ -2424,33 +2374,18 @@ export async function mixdownAudio({
     }
  
     const gainNode = offlineCtx.createGain();
- 
-    // Step 5: crossfade the clip's own gain across any transition window
-    // touching it, on top of its normal volume. `gainAt` is null for a clip
-    // with no transition (the common case) — flat gain, unchanged from
-    // before this step. Where present, it's sampled at fixed steps across
-    // just the audible slice actually being scheduled (clipStart..clipEnd,
-    // not the whole clip) and written as AudioParam automation breakpoints,
-    // so the ramp lines up exactly with the picture's blend (both read the
-    // same 0..1 progress off the same transition window — see
-    // getTransitionAudioWindows in renderPipeline.js) regardless of how the
-    // export window happens to be sliced relative to the transition.
-    if (gainAt) {
-      // Fine enough to sound like a smooth ramp (well under audible
-      // stepping) without scheduling one breakpoint per sample.
-      const STEP = 1 / 100;
-      const t0 = gainAt(clipStart);
-      gainNode.gain.setValueAtTime(Math.max(0, volume * t0), whenInMix);
-      for (let t = clipStart + STEP; t < clipEnd; t += STEP) {
-        const g = Math.max(0, volume * gainAt(t));
-        gainNode.gain.linearRampToValueAtTime(g, whenInMix + (t - clipStart));
+    // Crossfade automation from the plan (gainPointsFor): set the first
+    // point, then ramp linearly through the rest, one every 10 ms. `gain` is
+    // null for a clip under no transition: flat gain.
+    if (gain) {
+      gainNode.gain.setValueAtTime(gain[0][1], whenInMix);
+      for (let i = 1; i < gain.length; i++) {
+        gainNode.gain.linearRampToValueAtTime(gain[i][1], whenInMix + gain[i][0]);
       }
-      const gEnd = Math.max(0, volume * gainAt(clipEnd));
-      gainNode.gain.linearRampToValueAtTime(gEnd, whenInMix + (clipEnd - clipStart));
     } else {
       gainNode.gain.value = Math.max(0, volume);
     }
- 
+
     bufferSource.connect(gainNode);
     gainNode.connect(offlineCtx.destination);
     scheduledAny = true;

@@ -32,3 +32,10 @@ sha2 = "0.10"
 futures-util = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "time"] }
 arboard = "3"
+# Audio engine (ADR 0006): renders Render Plans without the webview.
+petalo-audio = { path = "petalo-audio" }
+
+# Audio rendering is tight sample loops: unoptimized it is ~5x slower, which
+# made dev-build bounces look slow. Optimize just this crate in dev builds.
+[profile.dev.package.petalo-audio]
+opt-level = 3

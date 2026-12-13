@@ -23,9 +23,8 @@ import { TimelineCanvas } from './canvas/TimelineCanvas';
 // (dock/TimelineViewContext owns pixelsPerSecond), so the clamp here can never
 // drift away from the range those setters actually allow.
 import {
-  MIN_PIXELS_PER_SECOND,
-  MAX_PIXELS_PER_SECOND,
-  ZOOM_STEP,
+  ZOOM_FACTOR,
+  clampPixelsPerSecond,
 } from '../../dock/TimelineViewContext';
 const QUICK_TRANSITION_PRESETS = [
   { id: 'crossfade', label: 'Crossfade' },
@@ -77,6 +76,12 @@ const ZOOM_EASE_MIN_STEP = 0.4;
 const ZOOM_WHEEL_IMPULSE = 0.5;
 /** Cap on one wheel event's impulse, so a violent flick can't teleport zoom. */
 const ZOOM_WHEEL_MAX_DELTA = 60;
+/**
+ * Wheel impulse that doubles (or halves) the zoom. One full notch (capped to
+ * 30) is ~1.7x, about what a notch used to do at the default 40 px/s, but now
+ * the same at every zoom level instead of crawling once zoomed in.
+ */
+const ZOOM_WHEEL_DOUBLING = 40;
  
 // Vertical layout constants + pure lane geometry for the flat timeline
 // live in utils/timelineLayout.js (shared with TrackHeader and unit-tested).
@@ -110,6 +115,7 @@ export const Timeline = memo(function Timeline({
   onPasteClips,
   onUpdateTrack,
   onDeleteTrack,
+  onInsertTrack,
   onAddTrack,
   onAddEmptyClip,
   onAddTransitionClip,
@@ -183,6 +189,15 @@ export const Timeline = memo(function Timeline({
   // start from the same stale base (which erased deltas and made the zoom run
   // behind the wheel).
   const livePpsRef = useRef(pixelsPerSecond);
+  // Read by zoomBy (a stable callback) to cap zoom by the project length.
+  const totalDurationRef = useRef(totalDuration);
+  totalDurationRef.current = totalDuration;
+  // Keyboard / pie-menu zoom set the level directly through the view context,
+  // which does not know the project length: pull it back under the width cap.
+  useEffect(() => {
+    const capped = clampPixelsPerSecond(pixelsPerSecond, totalDuration);
+    if (capped !== pixelsPerSecond) onSetPixelsPerSecond?.(capped);
+  }, [pixelsPerSecond, totalDuration, onSetPixelsPerSecond]);
   // The px/s the running ease is heading for, or null when no ease is running.
   const zoomTargetRef = useRef(null);
   // Animation frame id of the running ease (0 when idle).
@@ -429,7 +444,7 @@ export const Timeline = memo(function Timeline({
     // same stale base — half the wheel deltas got erased and the zoom ran
     // slower than the wheel was turned.
     const previousPps = livePpsRef.current;
-    const nextPps = Math.max(MIN_PIXELS_PER_SECOND, Math.min(MAX_PIXELS_PER_SECOND, targetPps));
+    const nextPps = clampPixelsPerSecond(targetPps, totalDuration);
     livePpsRef.current = nextPps;
     // Whether React still has a commit to make for this zoom level. If it
     // doesn't (the clamp above threw the request away, or the ease already
@@ -587,7 +602,8 @@ export const Timeline = memo(function Timeline({
   }, [requestZoom]);
 
   /**
-   * Ask for a zoom step of `delta` px/s, applied as an eased glide.
+   * Ask for a zoom step, applied as an eased glide. `factor` MULTIPLIES the
+   * zoom level (2 = twice as close), so a step looks the same at every level.
    *
    * Used by both the wheel gesture and the toolbar +/- buttons, so the two
    * behave identically. The step is ADDED TO A TARGET rather than applied in
@@ -596,10 +612,10 @@ export const Timeline = memo(function Timeline({
    * in ~150ms of easing instead of a single repaint.
    */
   const zoomBy = useCallback(
-    (delta) => {
-      if (!delta) return;
+    (factor) => {
+      if (!(factor > 0) || factor === 1) return;
       const base = zoomTargetRef.current ?? livePpsRef.current;
-      const target = Math.max(MIN_PIXELS_PER_SECOND, Math.min(MAX_PIXELS_PER_SECOND, base + delta));
+      const target = clampPixelsPerSecond(base * factor, totalDurationRef.current);
       // Already there and no ease running to re-anchor: nothing to do. Drop
       // the anchor the caller just captured too — at a zoom bound no gesture
       // is under way, and a lingering cursor anchor would be picked up by the
@@ -674,12 +690,12 @@ export const Timeline = memo(function Timeline({
   // do it.
   const handleZoomInBtn = useCallback(() => {
     stopSmoothScroll();
-    zoomBy(ZOOM_STEP);
+    zoomBy(ZOOM_FACTOR);
   }, [zoomBy, stopSmoothScroll]);
 
   const handleZoomOutBtn = useCallback(() => {
     stopSmoothScroll();
-    zoomBy(-ZOOM_STEP);
+    zoomBy(1 / ZOOM_FACTOR);
   }, [zoomBy, stopSmoothScroll]);
  
   // Center the view on the playhead WITHOUT changing zoom. Same anchor math
@@ -941,7 +957,7 @@ export const Timeline = memo(function Timeline({
         // Nothing is applied here: runZoomEase walks pixelsPerSecond toward
         // it over the next frames, re-anchoring on every one of them, so one
         // notch glides in instead of jumping.
-        zoomBy(impulse);
+        zoomBy(2 ** (impulse / ZOOM_WHEEL_DOUBLING));
         return;
       }
  
@@ -1272,6 +1288,7 @@ export const Timeline = memo(function Timeline({
                       defaultTrackHeight={defaultTrackHeight}
                       onUpdateTrack={onUpdateTrack}
                       onDeleteTrack={onDeleteTrack}
+                      onInsertTrack={onInsertTrack}
                       canDeleteTrack={tracks.length > 1}
                       onAddEmptyClip={onAddEmptyClip}
                       isRecordingTarget={recordingTrackId === row.track.id}

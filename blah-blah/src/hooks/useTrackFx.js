@@ -19,11 +19,13 @@ import { vstCacheLimitBytes } from '../services/audioSettings';
 import {
   clearTrackFxEntry,
   getTrackFxState,
+  patchTrackFxEntry,
   setTrackFxActions,
   setTrackFxEntry,
 } from '../utils/trackFxStore';
 import { disconnectMediaGainChain, resumeAudioContext, setMediaElementVolume } from '../utils/mediaAudio';
 import { resolveEffectiveVolume } from '../utils/trackAudio';
+import { registerDevTestHook } from '../utils/devTestHooks';
 
 export function useTrackFx({
   tracks,
@@ -76,11 +78,21 @@ export function useTrackFx({
           const result = await bounceTrackFx({
             track,
             entities: entitiesRef.current,
+            tracks: tracksRef.current,
             mediaAssets: mediaAssetsRef.current,
             projectFolderHandle: projectRef.current,
             sampleRate,
             kind,
             playhead,
+            // Shown as a bar in the Mixer. Only whole-percent changes reach
+            // the store, so the strip re-renders at most ~100 times.
+            onProgress: ({ phase, progress }) => {
+              if (job.generation !== generationRef.current) return;
+              const percent = Math.round((Number(progress) || 0) * 100);
+              const current = getTrackFxState().byTrack[track.id];
+              if (current?.phase === phase && current?.percent === percent) return;
+              patchTrackFxEntry(track.id, { phase, percent });
+            },
           });
           if (job.generation !== generationRef.current) continue;
           if (!result) {
@@ -135,6 +147,11 @@ export function useTrackFx({
         projectFolderHandle: projectRef.current,
         track,
         slot,
+        entities: entitiesRef.current,
+        tracks: tracksRef.current,
+        mediaAssets: mediaAssetsRef.current,
+        playhead: playbackStoreRef.current?.getCurrentTime?.() ?? 0,
+        sampleRate,
       });
       if (result && result.stateHash !== slot.stateHash && onUpdateRef.current) {
         // One track update for the whole editor session -> one undo step. An
@@ -149,7 +166,7 @@ export function useTrackFx({
       console.warn('VST editor failed:', error);
       throw error;
     }
-  }, []);
+  }, [playbackStoreRef, sampleRate]);
 
   const bounceNow = useCallback((trackId) => {
     generationRef.current += 1;
@@ -209,6 +226,10 @@ export function useTrackFx({
         let aud = audioRefs.current.get(trackId);
         if (!aud) {
           aud = new Audio();
+          // Required: the element is routed through Web Audio (gain/meter
+          // chain), and Chromium feeds silence from a cross-origin
+          // (asset://) element that was not loaded with CORS.
+          aud.crossOrigin = 'anonymous';
           aud.preload = 'auto';
           audioRefs.current.set(trackId, aud);
         }
@@ -257,6 +278,30 @@ export function useTrackFx({
     setTrackFxActions({ openEditor, bounceNow, audition, clearCache });
     return () => setTrackFxActions(null);
   }, [openEditor, bounceNow, audition, clearCache]);
+
+  // Dev builds only: lets the E2E tests (perf/e2e/vst.e2e.mjs) read bounce
+  // state and see whether the dry clip is muted while the wet file plays.
+  useEffect(() => registerDevTestHook('trackFx', {
+    getState: () => getTrackFxState(),
+    // A full bounce of one track with the editor's current project, like the
+    // Mixer's background job and the export both run.
+    bounce: (trackId) => bounceTrackFx({
+      track: (tracksRef.current || []).find((track) => track.id === trackId),
+      entities: entitiesRef.current,
+      tracks: tracksRef.current,
+      mediaAssets: mediaAssetsRef.current,
+      projectFolderHandle: projectRef.current,
+      sampleRate,
+      kind: 'full',
+    }),
+    wetAudio: () => Array.from(audioRefs.current, ([trackId, aud]) => ({
+      trackId,
+      path: aud.__bbFxPath || null,
+      paused: aud.paused,
+      currentTime: aud.currentTime,
+      volume: aud.volume,
+    })),
+  }), [sampleRate]);
 
   useEffect(() => () => {
     for (const aud of audioRefs.current.values()) {

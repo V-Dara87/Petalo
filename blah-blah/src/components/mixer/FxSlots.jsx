@@ -26,6 +26,23 @@ function pickerPosition(rect) {
 }
 
 /**
+ * What a running bounce is doing, for the bar under the Inserts. The dry
+ * audio (Rust) is quick, so it fills the first 15 %; the Insert Chain in the
+ * VST Host (slow for heavy Plugins such as VEA) fills the rest.
+ */
+function bounceProgress(entry, slots) {
+  const percent = Math.max(0, Math.min(100, Number(entry?.percent) || 0));
+  if (entry?.phase === 'plugins') {
+    const names = slots.filter((slot) => !slot.bypass).map((slot) => slot.name).join(' → ') || 'plugins';
+    return { percent: Math.round(15 + percent * 0.85), label: `Processing ${names}… ${percent}%` };
+  }
+  if (entry?.phase === 'render') {
+    return { percent: Math.round(percent * 0.15), label: 'Preparing audio…' };
+  }
+  return { percent: 0, label: entry?.status === 'auditioning' ? 'Starting audition…' : 'Waiting…' };
+}
+
+/**
  * The per-track insert chain shown in a mixer strip. Every mutation is one
  * `onUpdateTrack` call, so add/remove/reorder/bypass are each one undo step.
  */
@@ -123,6 +140,8 @@ export function FxSlots({
 
   const status = entry?.status;
   const statusClass = entry?.active ? 'is-ready' : status === 'error' ? 'is-error' : status ? 'is-pending' : 'is-dry';
+  const working = status === 'bouncing' || status === 'auditioning';
+  const progress = working ? bounceProgress(entry, slots) : null;
 
   return (
     <div className={`fx-slots ${track?.fxBypassAll ? 'is-bypassed' : ''}`}>
@@ -130,7 +149,7 @@ export function FxSlots({
         <span className="fx-slots-title">
           <SlidersHorizontal size={9} />
           INSERTS
-          <i className={`fx-status-dot ${statusClass}`} title={entry?.error || status || 'dry'} />
+          <i className={`fx-status-dot ${statusClass}`} title={entry?.error || progress?.label || status || 'dry'} />
         </span>
         <div className="fx-slots-head-actions">
           {onAudition && slots.length > 0 && (
@@ -193,6 +212,15 @@ export function FxSlots({
           </button>
         )}
       </div>
+
+      {progress && (
+        <div className="fx-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent} title={progress.label}>
+          <div className="fx-progress-track">
+            <div className="fx-progress-fill" style={{ width: `${progress.percent}%` }} />
+          </div>
+          <span className="fx-progress-label">{progress.label}</span>
+        </div>
+      )}
 
       {error && (
         <div

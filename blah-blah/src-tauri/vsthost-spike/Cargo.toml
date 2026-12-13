@@ -18,6 +18,8 @@ truce-rack = { version = "1.1", default-features = false, features = ["vst3"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hound = "3.5"
+# Editor monitor: plays the plugin output while its editor is open.
+cpal = "0.15"
 
 [patch.crates-io]
 truce-rack = { path = "../vendor/truce-rack" }
