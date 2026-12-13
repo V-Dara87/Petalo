@@ -164,20 +164,48 @@ export function dryTrackPlan({ track, entities, tracks, mediaAssets, exportStart
  * Render a plan to `outPath` in Rust (petalo-audio). Only the plan crosses
  * IPC; decoding and mixing never touch the webview (ADR 0006).
  */
-async function renderPlanToFile(plan, outPath) {
+async function renderPlanToFile(plan, outPath, onProgress = null) {
   if (plan.unresolved.length > 0) {
     throw new Error(`These clips have no media file on disk: ${plan.unresolved.map((item) => item.name).join(', ')}`);
   }
   // Dev builds only: E2E tests check that no audio samples cross IPC.
   const testLog = globalThis.window?.__PETALO_TEST__ ? (window.__PETALO_TEST__.audioRenderLog ||= []) : null;
+  const sessionId = newRenderSession();
+  let unlisten = null;
+  if (onProgress) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      unlisten = await listen('audio-render-progress', (event) => {
+        if (event?.payload?.session_id === sessionId) onProgress(Number(event.payload.progress) || 0);
+      });
+    } catch {
+      // Progress is a nicety; the render still works without it.
+    }
+  }
   const started = Date.now();
-  const report = await invoke('render_track_audio', {
-    plan: serializeRenderPlan(plan),
-    outPath,
-    sessionId: newRenderSession(),
-  });
-  testLog?.push({ outPath, items: plan.items.length, ms: Date.now() - started, report });
-  return report;
+  try {
+    const report = await invoke('render_track_audio', {
+      plan: serializeRenderPlan(plan),
+      outPath,
+      sessionId,
+    });
+    testLog?.push({ outPath, items: plan.items.length, ms: Date.now() - started, report });
+    return report;
+  } finally {
+    unlisten?.();
+  }
+}
+
+/** `{"event":"progress","pct":42}` from the VST Host, as 0..1; else null. */
+function hostProgress(line) {
+  const text = String(line || '').trim();
+  if (!text.startsWith('{') || !text.includes('"progress"')) return null;
+  try {
+    const event = JSON.parse(text);
+    return event?.event === 'progress' ? Math.max(0, Math.min(1, Number(event.pct) / 100 || 0)) : null;
+  } catch {
+    return null;
+  }
 }
 
 function trackRange(track, entities) {
@@ -285,9 +313,14 @@ export async function bounceTrackFx({
   await ensureDir(cacheDir);
   const dryPath = joinPath(cacheDir, `${key}.dry.wav`);
   const chainPath = joinPath(cacheDir, `${key}.chain.json`);
-  await renderPlanToFile(plan, dryPath);
+  // Progress for the Mixer: `phase` is 'render' (dry audio, Rust) then
+  // 'plugins' (the VST Host runs the Insert Chain); `progress` is 0..1.
+  const report = (phase, progress) => onProgress?.({ phase, progress });
+  report('render', 0);
+  await renderPlanToFile(plan, dryPath, (progress) => report('render', progress));
   const fs = await fsApi();
   await fs.writeTextFile(chainPath, JSON.stringify(chain));
+  report('plugins', 0);
 
   try {
     const result = await processVstChain({
@@ -297,7 +330,10 @@ export async function bounceTrackFx({
       sampleRate,
       discardHeadMs,
       tailMaxMs: 10000,
-      onProgress,
+      onProgress: (line) => {
+        const progress = hostProgress(line);
+        if (progress !== null) report('plugins', progress);
+      },
     });
     return {
       path: wetPath,

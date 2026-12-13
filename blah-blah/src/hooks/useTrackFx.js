@@ -19,6 +19,7 @@ import { vstCacheLimitBytes } from '../services/audioSettings';
 import {
   clearTrackFxEntry,
   getTrackFxState,
+  patchTrackFxEntry,
   setTrackFxActions,
   setTrackFxEntry,
 } from '../utils/trackFxStore';
@@ -83,6 +84,15 @@ export function useTrackFx({
             sampleRate,
             kind,
             playhead,
+            // Shown as a bar in the Mixer. Only whole-percent changes reach
+            // the store, so the strip re-renders at most ~100 times.
+            onProgress: ({ phase, progress }) => {
+              if (job.generation !== generationRef.current) return;
+              const percent = Math.round((Number(progress) || 0) * 100);
+              const current = getTrackFxState().byTrack[track.id];
+              if (current?.phase === phase && current?.percent === percent) return;
+              patchTrackFxEntry(track.id, { phase, percent });
+            },
           });
           if (job.generation !== generationRef.current) continue;
           if (!result) {
@@ -216,6 +226,10 @@ export function useTrackFx({
         let aud = audioRefs.current.get(trackId);
         if (!aud) {
           aud = new Audio();
+          // Required: the element is routed through Web Audio (gain/meter
+          // chain), and Chromium feeds silence from a cross-origin
+          // (asset://) element that was not loaded with CORS.
+          aud.crossOrigin = 'anonymous';
           aud.preload = 'auto';
           audioRefs.current.set(trackId, aud);
         }

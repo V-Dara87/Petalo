@@ -344,3 +344,31 @@
 }
 .fx-picker-skipped-path { color: var(--unity-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-picker-skipped-reason { color: #fca5a5; }
+
+/* Bounce progress: shown while the Wet Bounce is being built. */
+.fx-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 4px 1px;
+}
+.fx-progress-track {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(234, 179, 8, 0.18);
+  overflow: hidden;
+}
+.fx-progress-fill {
+  height: 100%;
+  background: #eab308;
+  border-radius: 2px;
+  transition: width 0.25s linear;
+}
+.fx-progress-label {
+  font-size: 9px;
+  line-height: 1.2;
+  color: var(--unity-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

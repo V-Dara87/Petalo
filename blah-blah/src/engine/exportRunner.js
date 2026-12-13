@@ -827,24 +827,32 @@ export async function drawExportFrame({
               allEntities: entities,
               allAssets: mediaAssets,
             });
-            await drawCanvasContainerContents(target, container, overlayTransform, drawW, drawH, pivotBase);
+            try {
+              await drawCanvasContainerContents(target, container, overlayTransform, drawW, drawH, pivotBase);
+            } catch (err) {
+              throw nameTaintedClip(err, entity);
+            }
           } else if (kind === 'react') {
             const CompiledComponent = getCompiledReactComponent(scriptDef.code);
             if (typeof CompiledComponent === 'function') {
               const container = canvasContainers.getContainer(entity.id, comp.scriptId);
-              await drawReactComponentContents({
-                ctx: target,
-                container,
-                Component: CompiledComponent,
-                props: comp.props || {},
-                localTime,
-                duration: entity.duration,
-                fps,
-                transform: overlayTransform,
-                width: drawW,
-                height: drawH,
-                pivotBase,
-              });
+              try {
+                await drawReactComponentContents({
+                  ctx: target,
+                  container,
+                  Component: CompiledComponent,
+                  props: comp.props || {},
+                  localTime,
+                  duration: entity.duration,
+                  fps,
+                  transform: overlayTransform,
+                  width: drawW,
+                  height: drawH,
+                  pivotBase,
+                });
+              } catch (err) {
+                throw nameTaintedClip(err, entity);
+              }
             }
           }
         }
@@ -1497,16 +1505,46 @@ function snapshotCanvas(canvasEl) {
   const w = canvasEl.width;
   const h = canvasEl.height;
   if (!w || !h) return null;
+  let copy;
   try {
-    const copy = document.createElement('canvas');
+    copy = document.createElement('canvas');
     copy.width = w;
     copy.height = h;
     copy.getContext('2d').drawImage(canvasEl, 0, 0);
-    return copy;
   } catch (err) {
     console.warn('Export: failed to snapshot <canvas>:', err);
     return null;
   }
+  // A script that drew a media file loaded without CORS (e.g. `new Image()`
+  // with an asset URL and no crossOrigin) leaves its canvas "tainted". Drawing
+  // it would taint the export canvas too, and the encoder then fails with a
+  // bare "VideoFrames can't be created from tainted sources". Fail here with
+  // an error the script author can act on instead.
+  try {
+    copy.getContext('2d').getImageData(0, 0, 1, 1);
+  } catch {
+    throw new TaintedScriptCanvasError();
+  }
+  return copy;
+}
+
+export class TaintedScriptCanvasError extends Error {
+  constructor(clipName) {
+    super(
+      (clipName ? `Script clip "${clipName}"` : 'A script clip') +
+        ' drew an image or video loaded without CORS, so it cannot be exported. ' +
+        "In the script, load images with `await props.<asset>.loadImage()` " +
+        "or set `img.crossOrigin = 'anonymous'` before `img.src`."
+    );
+    this.name = 'TaintedScriptCanvasError';
+  }
+}
+
+function nameTaintedClip(err, entity) {
+  if (err instanceof TaintedScriptCanvasError) {
+    return new TaintedScriptCanvasError(entity?.name || entity?.id);
+  }
+  return err;
 }
  
 // ---------------------------------------------------------------------------

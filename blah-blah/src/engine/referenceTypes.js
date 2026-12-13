@@ -399,6 +399,7 @@ export function makeAssetRef(asset) {
       type: null,
       duration: null,
       exists: () => false,
+      loadImage: () => Promise.resolve(null),
       play: () => null,
       playOneShot: () => null,
       pause: () => {},
@@ -408,6 +409,8 @@ export function makeAssetRef(asset) {
   }
 
   const audioPlayer = createAudioPlayer(() => asset.src ?? asset.url ?? null);
+  let imagePromise = null;
+  let imageSrc = null;
 
   return {
     /** The asset's unique ID. */
@@ -431,6 +434,25 @@ export function makeAssetRef(asset) {
     /** Returns true when the asset still exists in the project. */
     exists() {
       return !!asset.id;
+    },
+
+    /**
+     * Loads the asset as a decoded <img>, ready for ctx.drawImage. Loaded with
+     * CORS so a canvas that draws it can still be exported (an image loaded
+     * with a bare `new Image()` taints the canvas and fails the export).
+     * Cached per source; resolves null when the asset has no source or fails.
+     * @returns {Promise<HTMLImageElement|null>}
+     */
+    loadImage() {
+      const src = asset.src ?? asset.url ?? null;
+      if (!src || typeof Image === 'undefined') return Promise.resolve(null);
+      if (imagePromise && imageSrc === src) return imagePromise;
+      imageSrc = src;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = src;
+      imagePromise = img.decode().then(() => img, () => null);
+      return imagePromise;
     },
 
     /**
@@ -681,5 +703,11 @@ declare class AssetRef {
   readonly duration: number | null;
   /** Returns true when the asset exists in the current project. */
   exists(): boolean;
+  /**
+   * Loads an image asset, decoded and ready for ctx.drawImage. Use this
+   * instead of \`new Image()\`: an image loaded without CORS taints the canvas
+   * and the clip cannot be exported. Resolves null if the asset is missing.
+   */
+  loadImage(): Promise<HTMLImageElement | null>;
 }
 `;

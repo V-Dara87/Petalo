@@ -66,13 +66,17 @@ const vstLog = () => page.evaluate(() => (window.__PETALO_TEST__.vstLog || []).m
 
 const fxEntry = (trackId) => page.evaluate((id) => window.__PETALO_TEST__.trackFx.getState().byTrack[id] || null, trackId);
 
+/** Progress-bar labels seen in the Mixer while waiting (see waitForEntry). */
+const progressLabels = new Set();
+
 async function waitForEntry(trackId, statuses, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let entry = null;
   while (Date.now() < deadline) {
     entry = await fxEntry(trackId);
+    for (const label of await page.locator('.fx-progress-label').allTextContents()) progressLabels.add(label);
     if (entry && statuses.includes(entry.status)) return entry;
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(200);
   }
   return entry;
 }
@@ -150,6 +154,11 @@ test('adding OTT to a 5-minute track opens its editor with live audio and bounce
   console.log(`dry render of ${target.end.toFixed(0)} s: ${dry.at(-1).ms} ms (decode ${dry.at(-1).report.decodeMs} ms), VST Host process: ${process.ms} ms`);
   assert.ok(dry.at(-1).ms + process.ms < 15_000, 'a five-minute bounce finishes in under 15 s');
 
+  // While it worked, the Mixer showed what it was doing.
+  const labels = [...progressLabels];
+  assert.ok(labels.some((l) => /Processing OTT/.test(l)), `progress labels seen: ${JSON.stringify(labels)}`);
+  assert.equal(await page.locator('.fx-progress').count(), 0, 'the bar is gone when the bounce is done');
+
   // The mixer shows a ready (green) status and no error for this track.
   const strip = page.locator('.fx-slots').nth(target.index);
   await assert.doesNotReject(strip.locator('.fx-status-dot.is-ready').waitFor({ timeout: 5000 }));
@@ -162,13 +171,26 @@ test('during playback the wet file plays and the dry clip is muted', { skip: !ex
   await page.evaluate(async () => {
     const { isTrackFxPreviewActive } = await import('/src/utils/trackFxStore.js');
     window.__vstDryMuted = isTrackFxPreviewActive;
+    const { getTrackPeakDb } = await import('/src/utils/mediaAudio.js');
+    window.__vstPeakDb = getTrackPeakDb;
   });
   // The fixture track starts within the first second; play from the start.
   await page.locator('.preview-transport-bar button[title="Jump to Start (0s)"]').click();
   await page.evaluate(() => document.activeElement?.blur());
   await page.mouse.move(5, 5);
   await page.keyboard.press('Space');
-  await page.waitForTimeout(2500);
+  // The track meter taps the signal after the gain node, i.e. what reaches
+  // the speakers. A wet element loaded without CORS plays (currentTime moves)
+  // but Web Audio feeds silence from it, so this is the audibility check.
+  const peakDb = await page.evaluate(async (id) => {
+    let peak = -Infinity;
+    const until = performance.now() + 2500;
+    while (performance.now() < until) {
+      peak = Math.max(peak, window.__vstPeakDb(id));
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return peak;
+  }, target.id);
   const playing = await page.evaluate((id) => ({
     wet: window.__PETALO_TEST__.trackFx.wetAudio().find((w) => w.trackId === id),
     dryMuted: window.__vstDryMuted(id),
@@ -179,6 +201,7 @@ test('during playback the wet file plays and the dry clip is muted', { skip: !ex
   assert.equal(playing.wet.paused, false, 'the wet file is playing');
   assert.ok(playing.wet.currentTime > 0, 'the wet file advanced');
   assert.equal(playing.dryMuted, true, 'the dry clip is muted while the wet file plays');
+  assert.ok(peakDb > -60, `the wet file is audible on the track meter (peak ${peakDb} dBFS)`);
 });
 
 test('VEA hears the track while its editor is open', { skip: !existsSync(VEA) && 'VEA not installed', timeout: 300_000 }, async () => {
