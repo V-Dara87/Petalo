@@ -88,6 +88,7 @@ export function buildFfmpegExportArgs({
   quality = 'high',
   fps = 30,
   width,
+  audioPath = null,
 }) {
   if (!inputPath || !outputPath) {
     throw new Error('Both inputPath and outputPath are required for FFmpeg export.');
@@ -96,9 +97,37 @@ export function buildFfmpegExportArgs({
   const qualityPreset = FFMPEG_QUALITY_PRESETS[quality] || FFMPEG_QUALITY_PRESETS.high;
   const { crf, preset } = qualityPreset;
 
-  const baseArgs = ['-y', '-i', inputPath];
+  // With `audioPath` (the export's audio rendered in Rust, a WAV) the video
+  // comes from the intermediate and the audio from the WAV, so the audio is
+  // encoded exactly once.
+  const baseArgs = audioPath
+    ? ['-y', '-i', inputPath, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0']
+    : ['-y', '-i', inputPath];
+
+  // The rendered frames arrive as full-range ("pc") YUV. Delivery video is
+  // limited range BT.709; full range is shown washed out or crushed by
+  // players and sites that ignore the flag.
+  const bt709 = [
+    '-vf', 'scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709',
+    '-color_range', 'tv',
+    '-colorspace', 'bt709',
+    '-color_primaries', 'bt709',
+    '-color_trc', 'bt709',
+  ];
 
   switch (format) {
+    case 'remux': {
+      // WebCodecs engine: keep the encoded video as is, add the audio.
+      return [
+        ...baseArgs,
+        '-c:v', 'copy',
+        ...(audioPath ? ['-c:a', 'aac', '-b:a', '192k'] : []),
+        '-movflags', '+faststart',
+        '-progress', 'pipe:1',
+        outputPath,
+      ];
+    }
+
     case 'mp4_hevc': {
       // H.265 (HEVC) benefits from a slightly higher CRF number for equivalent visual quality
       const hevcCrf = Math.min(32, crf + 4);
@@ -107,7 +136,7 @@ export function buildFfmpegExportArgs({
         '-c:v', 'libx265',
         '-crf', String(hevcCrf),
         '-preset', preset,
-        '-pix_fmt', 'yuv420p',
+        ...bt709,
         '-tag:v', 'hvc1',
         '-c:a', 'aac',
         '-b:a', '192k',
@@ -161,7 +190,7 @@ export function buildFfmpegExportArgs({
         '-c:v', 'libx264',
         '-crf', String(crf),
         '-preset', preset,
-        '-pix_fmt', 'yuv420p',
+        ...bt709,
         '-c:a', 'aac',
         '-b:a', '192k',
         '-movflags', '+faststart',
@@ -194,6 +223,7 @@ export async function executeFfmpegExport({
   fps = 30,
   width,
   totalDurationSec = 0,
+  audioPath = null,
   onProgress,
 }) {
   const args = buildFfmpegExportArgs({
@@ -203,6 +233,7 @@ export async function executeFfmpegExport({
     quality,
     fps,
     width,
+    audioPath,
   });
 
   let currentFrame = 0;

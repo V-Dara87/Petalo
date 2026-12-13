@@ -204,6 +204,26 @@ test('during playback the wet file plays and the dry clip is muted', { skip: !ex
   assert.ok(peakDb > -60, `the wet file is audible on the track meter (peak ${peakDb} dBFS)`);
 });
 
+test('two bounces of the same track at once share one VST Host run', { skip: !existsSync(OTT) && 'OTT not installed', timeout: 300_000 }, async () => {
+  // The Mixer's background bounce and an export can ask for the same track at
+  // the same time; they used to collide on the same temporary files.
+  const entry = await fxEntry(target.id);
+  assert.equal(entry?.status, 'ready');
+  const before = (await vstLog()).filter((e) => e.command === 'process').length;
+  const results = await page.evaluate(async ({ id, path }) => {
+    // Bare specifiers only resolve inside Vite's bundle; go through the app's adapter.
+    const { removeFileIfExists } = await import('/src/services/tauriFsAdapter.js');
+    await removeFileIfExists(path);
+    const hook = window.__PETALO_TEST__.trackFx;
+    const settled = await Promise.allSettled([hook.bounce(id), hook.bounce(id)]);
+    return settled.map((r) => (r.status === 'fulfilled' ? { path: r.value?.path } : { error: String(r.reason) }));
+  }, { id: target.id, path: entry.path });
+  assert.deepEqual(results, [{ path: entry.path }, { path: entry.path }]);
+  const runs = (await vstLog()).filter((e) => e.command === 'process').length - before;
+  assert.equal(runs, 1, 'the plugin chain ran once');
+  assert.ok(statSync(entry.path).size > 44, 'the wet file was written again');
+});
+
 test('VEA hears the track while its editor is open', { skip: !existsSync(VEA) && 'VEA not installed', timeout: 300_000 }, async () => {
   const before = (await vstLog()).filter((e) => e.command === 'editor').length;
   await addInsert(target.index, 'VEA');

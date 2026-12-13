@@ -12,6 +12,12 @@
  * `frameAt(t)` gives the frame the <video> element would show at `t`: the last
  * frame whose start time is <= t. It is drawn into `canvas` (sized to the
  * video's display size), which the export draws exactly like a <video>.
+ *
+ * Memory: clips that use the same file share one demuxer (its byte cache is
+ * capped), and a reader that is not on screen gives its decoder and queued
+ * frames back (`release()`); it restarts at the next `frameAt`. Holding a
+ * demuxer (64 MiB cache) and a hardware decoder per clip for the whole export
+ * took WebView2 down about seven minutes into a 10-minute export.
  */
 import { ALL_FORMATS, Input, UrlSource, VideoSampleSink } from 'mediabunny';
 
@@ -21,34 +27,57 @@ const MAX_FORWARD_DECODE_SECONDS = 3;
 // Frames within this distance of t count as "at t" (timestamps are rounded
 // to the container's timebase).
 const EPSILON = 1e-4;
+// Bytes of the file each demuxer keeps in memory (Mediabunny's default is 64 MiB).
+const SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
 
 /**
- * Open `src` for sequential reading. Resolves null when the file has no
- * video track or WebCodecs cannot decode it, so the caller falls back to a
- * <video> element.
+ * Demuxers shared by source URL for one export. `open(src)` resolves a new
+ * reader (one per clip: each clip decodes its own position), or null when the
+ * file has no video track or WebCodecs cannot decode it, so the caller falls
+ * back to a <video> element.
  */
-export async function openSequentialVideoReader(src) {
-  if (typeof VideoDecoder === 'undefined') return null;
-  const input = new Input({ source: new UrlSource(src), formats: ALL_FORMATS });
-  try {
-    const track = await input.getPrimaryVideoTrack();
-    if (!track || !(await track.canDecode())) {
-      input.dispose?.();
-      return null;
+export function createSequentialSourcePool() {
+  const sources = new Map(); // src -> Promise<{ input, track, duration } | null>
+
+  const openSource = (src) => {
+    if (!sources.has(src)) {
+      sources.set(src, (async () => {
+        if (typeof VideoDecoder === 'undefined') return null;
+        const input = new Input({ source: new UrlSource(src, { maxCacheSize: SOURCE_CACHE_BYTES }), formats: ALL_FORMATS });
+        try {
+          const track = await input.getPrimaryVideoTrack();
+          if (!track || !(await track.canDecode())) {
+            input.dispose?.();
+            return null;
+          }
+          return { input, track, duration: await input.computeDuration() };
+        } catch (err) {
+          console.warn('Export: sequential decode unavailable, using <video> seeking:', src, err);
+          input.dispose?.();
+          return null;
+        }
+      })());
     }
-    const duration = await input.computeDuration();
-    const sink = new VideoSampleSink(track);
-    return new SequentialVideoReader(input, sink, duration);
-  } catch (err) {
-    console.warn('Export: sequential decode unavailable, using <video> seeking:', src, err);
-    input.dispose?.();
-    return null;
-  }
+    return sources.get(src);
+  };
+
+  return {
+    async open(src) {
+      const source = await openSource(src);
+      return source ? new SequentialVideoReader(new VideoSampleSink(source.track), source.duration) : null;
+    },
+    async dispose() {
+      for (const pending of sources.values()) {
+        const source = await pending;
+        source?.input.dispose?.();
+      }
+      sources.clear();
+    },
+  };
 }
 
 class SequentialVideoReader {
-  constructor(input, sink, duration) {
-    this.input = input;
+  constructor(sink, duration) {
     this.sink = sink;
     this.duration = duration;
     this.canvas = document.createElement('canvas');
@@ -141,9 +170,14 @@ class SequentialVideoReader {
     this.iterator = null;
   }
 
+  /** Give the decoder and queued frames back; `canvas` keeps the last frame. */
+  release() {
+    if (!this.iterator) return Promise.resolve();
+    return this.closeIterator();
+  }
+
   async dispose() {
     await this.closeIterator();
-    this.input.dispose?.();
     this.canvas.width = 0;
     this.canvas.height = 0;
   }

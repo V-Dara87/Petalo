@@ -262,6 +262,46 @@ export function buildAudioRenderPlan({
 }
 
 /** The plan as the Rust renderer reads it: only what it needs, no JS-only fields. */
+/**
+ * Add each track's Wet Bounce (the Insert Chain's output file, which covers
+ * the track from `bounce.startTime`) to a plan built with those tracks in
+ * `skipTrackIds`. Same placement and post-fader gain as the mixer's wet
+ * playback; the file may be shorter than asked (the renderer clamps).
+ *
+ * `trackGain(trackId)` is the track's effective volume (fader, mute, solo).
+ */
+export function withWetBounces(plan, bounces, trackGain) {
+  const exportStartTime = plan.startTime;
+  const exportDuration = plan.duration;
+  const items = [...plan.items];
+  for (const bounce of bounces || []) {
+    const volume = trackGain(bounce.trackId);
+    if (!(volume > 0) || !bounce.path) continue;
+    const relativeStart = bounce.startTime - exportStartTime;
+    const sourceOffset = Math.max(0, -relativeStart);
+    const whenInMix = Math.max(0, relativeStart);
+    if (whenInMix >= exportDuration) continue;
+    const playDuration = exportDuration - whenInMix;
+    items.push({
+      name: `Insert Chain (${bounce.trackId})`,
+      entityId: null,
+      src: null,
+      sourcePath: bounce.path,
+      sourceDuration: null,
+      ...decodeWindowFor(sourceOffset, playDuration),
+      sourceOffset,
+      playDuration,
+      whenInMix,
+      clipStart: exportStartTime + whenInMix,
+      clipEnd: exportStartTime + exportDuration,
+      speed: 1,
+      volume,
+      gain: null,
+    });
+  }
+  return { ...plan, items };
+}
+
 export function serializeRenderPlan(plan) {
   return {
     version: plan.version,

@@ -56,6 +56,11 @@ before(async () => {
   mkdirSync(OUT, { recursive: true });
   app = await launchApp({ projectFile, port: 9341, quiet: true, build: process.env.E2E_BUILD === '1' });
   page = app.page;
+  page.on('console', (msg) => {
+    if ((msg.type() === 'warning' || msg.type() === 'error') && /export|ffmpeg|audio/i.test(msg.text())) {
+      console.log(`  [page ${msg.type()}] ${msg.text().slice(0, 400)}`);
+    }
+  });
   await page.evaluate(([start, duration]) => {
     window.__PETALO_TEST__.editor.setExportRange({ in: start, out: start + duration });
   }, [START, DURATION]);
@@ -83,10 +88,23 @@ for (const engine of ENGINES) {
     await page.locator('.export-hub-modal').getByText(card, { exact: true }).click();
     await page.locator('.export-hub-modal button', { hasText: /^Start/ }).click();
 
+    // EXPORT_TRACE=1: print the progress line and JS heap every 10 s.
+    const trace = process.env.EXPORT_TRACE === '1'
+      ? setInterval(async () => {
+        try {
+          const t = await page.evaluate(() => ({
+            status: document.querySelector('.render-status-sub')?.textContent || '',
+            heapMB: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576),
+          }));
+          console.log(`  [trace ${new Date().toISOString().slice(11, 19)}] heap ${t.heapMB} MB · ${t.status}`);
+        } catch { /* page busy or gone */ }
+      }, 10_000)
+      : null;
     await page.waitForFunction((n) => (window.__PETALO_TEST__.exportLog || []).length > n, before, {
       timeout: 60 * 60_000,
       polling: 1000,
     });
+    if (trace) clearInterval(trace);
     const record = await page.evaluate(() => window.__PETALO_TEST__.exportLog.at(-1));
     const bytes = existsSync(outPath) ? statSync(outPath).size : 0;
     results.push({ engine, ...record, bytes });

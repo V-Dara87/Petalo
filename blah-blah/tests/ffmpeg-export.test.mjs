@@ -62,6 +62,25 @@ test('ffmpegExportRunner - buildFfmpegExportArgs validation', async (t) => {
     assert.strictEqual(args[args.length - 1], 'C:/output/video.mp4');
   });
 
+  await t.test('H.264 output is limited-range BT.709', () => {
+    const args = buildFfmpegExportArgs({ inputPath: 'in.mp4', outputPath: 'out.mp4', format: 'mp4_h264' });
+    assert.match(args[args.indexOf('-vf') + 1], /out_range=tv/);
+    assert.equal(args[args.indexOf('-color_range') + 1], 'tv');
+    assert.equal(args[args.indexOf('-colorspace') + 1], 'bt709');
+  });
+
+  await t.test('a rendered audio WAV is mapped as the only audio input', () => {
+    const args = buildFfmpegExportArgs({ inputPath: 'video.mp4', audioPath: 'audio.wav', outputPath: 'out.mp4', format: 'mp4_h264' });
+    assert.deepEqual(args.slice(0, 9), ['-y', '-i', 'video.mp4', '-i', 'audio.wav', '-map', '0:v:0', '-map', '1:a:0']);
+  });
+
+  await t.test('remux copies the video and encodes the audio once', () => {
+    const args = buildFfmpegExportArgs({ inputPath: 'video.mp4', audioPath: 'audio.wav', outputPath: 'out.mp4', format: 'remux' });
+    assert.equal(args[args.indexOf('-c:v') + 1], 'copy');
+    assert.equal(args[args.indexOf('-c:a') + 1], 'aac');
+    assert.ok(args.includes('+faststart'));
+  });
+
   await t.test('builds MP4 (HEVC / H.265) export args with hvc1 tag', () => {
     const args = buildFfmpegExportArgs({
       inputPath: 'C:/temp/input.mp4',

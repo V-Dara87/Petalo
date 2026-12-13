@@ -29,7 +29,7 @@ import { joinPath, removeFileIfExists } from './tauriFsAdapter.js';
 // Contiguous muxer output is gathered up to this size before one seek+write.
 // The muxer emits one small chunk per encoded frame (~20-60 KB at 1080p), and
 // two IPC calls per chunk made writing a 1-minute export take ~10 s.
-const WRITE_BATCH_BYTES = 4 * 1024 * 1024;
+const WRITE_BATCH_BYTES = 512 * 1024;
  
 /**
  * Open `filePath` for streamed writing and return an mp4-muxer-compatible

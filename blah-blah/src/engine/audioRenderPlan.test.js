@@ -5,6 +5,7 @@ import {
   decodeWindowFor,
   GAIN_STEP_SECONDS,
   serializeRenderPlan,
+  withWetBounces,
 } from './audioRenderPlan.js';
 
 const track = (id, extra = {}) => ({ id, name: id, visible: true, locked: false, volume: 1, ...extra });
@@ -147,4 +148,24 @@ test('the serialized plan for a five-minute track with 40 clips stays small', ()
   assert.equal(p.items.length, 40);
   assert.ok(json.length < 1024 * 1024, `${json.length} bytes`);
   assert.ok(!json.includes('"src"'), 'JS-only fields are not sent');
+});
+
+test('a Wet Bounce is placed like the mixer plays it, with the track gain', () => {
+  const base = buildAudioRenderPlan({ entities: [], exportStartTime: 10, exportDuration: 20, tracks: [], mediaAssets: media });
+  const bounces = [
+    { trackId: 'early', path: 'C:/cache/early.wav', startTime: 4 },
+    { trackId: 'late', path: 'C:/cache/late.wav', startTime: 15.5 },
+    { trackId: 'after', path: 'C:/cache/after.wav', startTime: 40 },
+    { trackId: 'muted', path: 'C:/cache/muted.wav', startTime: 0 },
+  ];
+  const gains = { early: 0.5, late: 1, after: 1, muted: 0 };
+  const p = withWetBounces(base, bounces, (id) => gains[id]);
+  assert.deepEqual(
+    p.items.map(({ sourcePath, sourceOffset, whenInMix, playDuration, volume, speed }) => ({ sourcePath, sourceOffset, whenInMix, playDuration, volume, speed })),
+    [
+      { sourcePath: 'C:/cache/early.wav', sourceOffset: 6, whenInMix: 0, playDuration: 20, volume: 0.5, speed: 1 },
+      { sourcePath: 'C:/cache/late.wav', sourceOffset: 0, whenInMix: 5.5, playDuration: 14.5, volume: 1, speed: 1 },
+    ],
+  );
+  assert.equal(p.items[0].decodeStart, 6);
 });

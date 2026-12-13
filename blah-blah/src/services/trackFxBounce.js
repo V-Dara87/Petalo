@@ -53,12 +53,12 @@ async function fsApi() {
   return import('@tauri-apps/plugin-fs');
 }
 
-async function cacheRoot() {
+export async function cacheRoot() {
   const { appDataDir } = await import('@tauri-apps/api/path');
   return joinPath(await appDataDir(), CACHE_DIR);
 }
 
-async function ensureDir(path) {
+export async function ensureDir(path) {
   if (!path) return;
   const fs = await fsApi();
   await fs.mkdir(path, { recursive: true }).catch((error) => {
@@ -164,7 +164,7 @@ export function dryTrackPlan({ track, entities, tracks, mediaAssets, exportStart
  * Render a plan to `outPath` in Rust (petalo-audio). Only the plan crosses
  * IPC; decoding and mixing never touch the webview (ADR 0006).
  */
-async function renderPlanToFile(plan, outPath, onProgress = null) {
+export async function renderPlanToFile(plan, outPath, onProgress = null) {
   if (plan.unresolved.length > 0) {
     throw new Error(`These clips have no media file on disk: ${plan.unresolved.map((item) => item.name).join(', ')}`);
   }
@@ -230,6 +230,9 @@ function trackRange(track, entities) {
  * kind='audition' -> starts up to 2 s before the playhead, output starts at the
  *                   playhead after the pre-roll is discarded by the sidecar
  */
+/** Bounces in progress, by cache key: { promise, listeners }. */
+const inFlightBounces = new Map();
+
 export async function bounceTrackFx({
   track,
   entities,
@@ -308,54 +311,78 @@ export async function bounceTrackFx({
     };
   }
 
-  // The dry audio is rendered in Rust from the plan; the webview never holds
-  // the samples (a five-minute track is ~113 MB, which killed WebView2).
-  await ensureDir(cacheDir);
-  const dryPath = joinPath(cacheDir, `${key}.dry.wav`);
-  const chainPath = joinPath(cacheDir, `${key}.chain.json`);
-  // Progress for the Mixer: `phase` is 'render' (dry audio, Rust) then
-  // 'plugins' (the VST Host runs the Insert Chain); `progress` is 0..1.
-  const report = (phase, progress) => onProgress?.({ phase, progress });
-  report('render', 0);
-  await renderPlanToFile(plan, dryPath, (progress) => report('render', progress));
-  const fs = await fsApi();
-  await fs.writeTextFile(chainPath, JSON.stringify(chain));
-  report('plugins', 0);
-
-  try {
-    const result = await processVstChain({
-      chainPath,
-      inputPath: dryPath,
-      outputPath: wetPath,
-      sampleRate,
-      discardHeadMs,
-      tailMaxMs: 10000,
-      onProgress: (line) => {
-        const progress = hostProgress(line);
-        if (progress !== null) report('plugins', progress);
-      },
-    });
-    return {
-      path: wetPath,
-      cacheKey: key,
-      startTime: outputStart,
-      duration: outputDuration,
-      kind,
-      latencySamples: Number(result?.latencySamples) || 0,
-      warnings: Array.isArray(result?.warnings) ? result.warnings : [],
+  // One job per cache key: the Mixer's background bounce and an export (or
+  // a second Insert edit) can ask for the same track at the same time. They
+  // used to run twice over the same temporary files, and the loser failed
+  // ("failed Insert Chain" on export while the Mixer was still processing).
+  let job = inFlightBounces.get(key);
+  if (!job) {
+    const listeners = new Set();
+    // Progress for the Mixer: `phase` is 'render' (dry audio, Rust) then
+    // 'plugins' (the VST Host runs the Insert Chain); `progress` is 0..1.
+    const report = (phase, progress) => {
+      for (const listener of listeners) listener({ phase, progress });
     };
-  } catch (error) {
-    // The process writes the WAV as it renders. A failed chain must not leave
-    // a half-processed file behind for the next call to treat as a cache hit.
-    const fs = await fsApi();
-    await fs.remove(wetPath).catch(() => {});
-    throw error;
+    const promise = (async () => {
+      // The dry audio is rendered in Rust from the plan; the webview never holds
+      // the samples (a five-minute track is ~113 MB, which killed WebView2).
+      await ensureDir(cacheDir);
+      const dryPath = joinPath(cacheDir, `${key}.dry.wav`);
+      const chainPath = joinPath(cacheDir, `${key}.chain.json`);
+      report('render', 0);
+      await renderPlanToFile(plan, dryPath, (progress) => report('render', progress));
+      const fs = await fsApi();
+      await fs.writeTextFile(chainPath, JSON.stringify(chain));
+      report('plugins', 0);
+
+      try {
+        const result = await processVstChain({
+          chainPath,
+          inputPath: dryPath,
+          outputPath: wetPath,
+          sampleRate,
+          discardHeadMs,
+          tailMaxMs: 10000,
+          onProgress: (line) => {
+            const progress = hostProgress(line);
+            if (progress !== null) report('plugins', progress);
+          },
+        });
+        return {
+          path: wetPath,
+          cacheKey: key,
+          startTime: outputStart,
+          duration: outputDuration,
+          kind,
+          latencySamples: Number(result?.latencySamples) || 0,
+          warnings: Array.isArray(result?.warnings) ? result.warnings : [],
+        };
+      } catch (error) {
+        // The process writes the WAV as it renders. A failed chain must not leave
+        // a half-processed file behind for the next call to treat as a cache hit.
+        const fs = await fsApi();
+        await fs.remove(wetPath).catch(() => {});
+        throw error;
+      } finally {
+        const fs = await fsApi();
+        await Promise.all([
+          fs.remove(dryPath).catch(() => {}),
+          fs.remove(chainPath).catch(() => {}),
+        ]);
+      }
+    })();
+    job = { promise, listeners };
+    inFlightBounces.set(key, job);
+    promise.then(
+      () => inFlightBounces.delete(key),
+      () => inFlightBounces.delete(key),
+    );
+  }
+  if (onProgress) job.listeners.add(onProgress);
+  try {
+    return await job.promise;
   } finally {
-    const fs = await fsApi();
-    await Promise.all([
-      fs.remove(dryPath).catch(() => {}),
-      fs.remove(chainPath).catch(() => {}),
-    ]);
+    if (onProgress) job.listeners.delete(onProgress);
   }
 }
 
@@ -373,7 +400,7 @@ export async function bounceTracksForExport({
   const candidates = (tracks || []).filter(isFxChainActive);
   for (let index = 0; index < candidates.length; index++) {
     const track = candidates[index];
-    onProgress?.({ track, index, total: candidates.length });
+    onProgress?.({ track, index, total: candidates.length, phase: null, progress: 0 });
     try {
       const result = await bounceTrackFx({
         track,
@@ -383,6 +410,8 @@ export async function bounceTracksForExport({
         projectFolderHandle,
         sampleRate,
         kind: 'full',
+        // `phase` 'render' | 'plugins', `progress` 0..1 (see bounceTrackFx).
+        onProgress: ({ phase, progress }) => onProgress?.({ track, index, total: candidates.length, phase, progress }),
       });
       if (result) bounces.push({ ...result, trackId: track.id });
       else failedTrackIds.push(track.id);

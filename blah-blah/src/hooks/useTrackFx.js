@@ -283,6 +283,17 @@ export function useTrackFx({
   // state and see whether the dry clip is muted while the wet file plays.
   useEffect(() => registerDevTestHook('trackFx', {
     getState: () => getTrackFxState(),
+    // A full bounce of one track with the editor's current project, like the
+    // Mixer's background job and the export both run.
+    bounce: (trackId) => bounceTrackFx({
+      track: (tracksRef.current || []).find((track) => track.id === trackId),
+      entities: entitiesRef.current,
+      tracks: tracksRef.current,
+      mediaAssets: mediaAssetsRef.current,
+      projectFolderHandle: projectRef.current,
+      sampleRate,
+      kind: 'full',
+    }),
     wetAudio: () => Array.from(audioRefs.current, ([trackId, aud]) => ({
       trackId,
       path: aud.__bbFxPath || null,
@@ -290,7 +301,7 @@ export function useTrackFx({
       currentTime: aud.currentTime,
       volume: aud.volume,
     })),
-  }), []);
+  }), [sampleRate]);
 
   useEffect(() => () => {
     for (const aud of audioRefs.current.values()) {

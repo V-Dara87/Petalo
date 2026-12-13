@@ -53,7 +53,7 @@ import { buildAudioRenderPlan } from './audioRenderPlan.js';
 import { runFfmpeg } from '../services/ffmpegRunner.js';
 import { isTauri, joinPath, ensureDir, removeFileIfExists, statFile, readFileChunks } from '../services/tauriFsAdapter.js';
 import { exportTempFileName } from '../services/exportFileStream.js';
-import { openSequentialVideoReader } from './sequentialVideoReader.js';
+import { createSequentialSourcePool } from './sequentialVideoReader.js';
 import {
   resolveTextRendererText,
   cssFontFamily,
@@ -300,6 +300,7 @@ export async function pickAvcCodec({ width, height, framerate, bitrate }) {
 export function createVideoFrameProvider({ sequential = false } = {}) {
   const videos = new Map(); // entityId -> HTMLVideoElement | SequentialVideoReader
   const readers = new Set();
+  const pool = sequential ? createSequentialSourcePool() : null;
  
   return {
     /** Create (if needed) and fully preload one <video> per entity, up front. */
@@ -307,7 +308,7 @@ export function createVideoFrameProvider({ sequential = false } = {}) {
       if (videos.has(entityId)) return videos.get(entityId);
 
       if (sequential) {
-        const reader = await openSequentialVideoReader(src);
+        const reader = await pool.open(src);
         if (reader) {
           videos.set(entityId, reader);
           readers.add(reader);
@@ -368,6 +369,18 @@ export function createVideoFrameProvider({ sequential = false } = {}) {
      * reader's canvas (same videoWidth/videoHeight contract for the code that
      * draws it).
      */
+    /**
+     * Sequential readers of entities not in `keepIds` give back their decoder
+     * and queued frames (they restart when the clip is drawn again).
+     */
+    async releaseExcept(keepIds) {
+      const jobs = [];
+      for (const [id, video] of videos) {
+        if (readers.has(video) && !keepIds.has(id)) jobs.push(video.release());
+      }
+      await Promise.all(jobs);
+    },
+
     getVideoElement(entityId) {
       const video = videos.get(entityId) || null;
       return video && readers.has(video) ? video.canvas : video;
@@ -433,6 +446,7 @@ export function createVideoFrameProvider({ sequential = false } = {}) {
       }
       videos.clear();
       readers.clear();
+      pool?.dispose();
     },
   };
 }

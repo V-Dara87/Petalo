@@ -118,6 +118,7 @@ const FFMPEG_ALLOWED_OPTIONS: &[&str] = &[
     "-f", "-pix_fmt", "-vf", "-filter_complex", "-filter:v", "-map", "-b:v", "-b:a",
     "-crf", "-preset", "-profile:v", "-tag:v", "-movflags", "-progress", "-r", "-s",
     "-aspect", "-shortest", "-af", "-frames:v", "-start_number", "-q:v", "-g", "-threads",
+    "-color_range", "-colorspace", "-color_primaries", "-color_trc",
     "-",
 ];
 

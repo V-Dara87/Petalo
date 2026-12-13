@@ -10,6 +10,7 @@ export function createExportProfile(meta = {}) {
   const startedAt = now();
   const phases = {};
   const steps = {};
+  const notes = {};
   let current = null;
   let currentStart = 0;
 
@@ -25,6 +26,10 @@ export function createExportProfile(meta = {}) {
       closePhase(at);
       current = name;
       currentStart = at;
+    },
+    /** Attach extra data to the record (e.g. the Rust audio render report). */
+    note(key, value) {
+      notes[key] = value;
     },
     /** Add the time since `since` to a frame-loop step; returns the new mark. */
     lap(step, since) {
@@ -42,6 +47,7 @@ export function createExportProfile(meta = {}) {
         totalMs: Math.round(at - startedAt),
         phases: round(phases),
         steps: round(steps),
+        notes,
       };
       const frames = meta.frames || 1;
       const perFrame = Object.entries(steps)
