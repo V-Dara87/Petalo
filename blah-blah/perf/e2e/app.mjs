@@ -127,14 +127,18 @@ function ensureAppBuilt({ build, log }) {
  * @param {boolean} [options.quiet=false]
  * @returns {Promise<{ page, browser, project, close: () => Promise<void> }>}
  */
-export async function launchApp({ preset = 'medium', port = 9333, build = false, prod = false, quiet = false } = {}) {
+export async function launchApp({ preset = 'medium', port = 9333, build = false, prod = false, quiet = false, projectFile = null } = {}) {
   const log = quiet ? () => {} : (msg) => console.log(`[e2e] ${msg}`);
   if (process.platform !== 'win32') {
     log('Warning: only tested on Windows (WebView2). Other platforms need a different debugger setup.');
   }
 
-  const project = await writeSyntheticProject(path.join(PERF_ROOT, '.tmp', 'projects', preset), { preset });
-  log(`Project: ${project.projectFile} (${project.stats.entities} clips)`);
+  // `projectFile` opens an existing project (e.g. a copy of a real one)
+  // instead of generating the synthetic fixture.
+  const project = projectFile
+    ? { projectFile, stats: null }
+    : await writeSyntheticProject(path.join(PERF_ROOT, '.tmp', 'projects', preset), { preset });
+  log(`Project: ${project.projectFile}${project.stats ? ` (${project.stats.entities} clips)` : ''}`);
 
   ensureAppBuilt({ build, log });
   const vite = prod ? await startProductionServer({ log }) : await ensureDevServer({ log });

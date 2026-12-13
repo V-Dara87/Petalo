@@ -830,6 +830,8 @@ export function App() {
   // Dev builds only: lets the E2E tools (perf/e2e) read editor state.
   useEffect(() => registerDevTestHook('editor', {
     getState: () => editorStore.getState(),
+    // The export benchmark renders a fixed slice of a real project.
+    setExportRange,
   }), [editorStore]);
 
   if (screen === 'hub') {

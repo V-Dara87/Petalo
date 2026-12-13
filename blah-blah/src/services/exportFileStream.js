@@ -25,6 +25,11 @@
  * in-memory path there — see ExportModal.jsx.
  */
 import { joinPath, removeFileIfExists } from './tauriFsAdapter.js';
+
+// Contiguous muxer output is gathered up to this size before one seek+write.
+// The muxer emits one small chunk per encoded frame (~20-60 KB at 1080p), and
+// two IPC calls per chunk made writing a 1-minute export take ~10 s.
+const WRITE_BATCH_BYTES = 4 * 1024 * 1024;
  
 /**
  * Open `filePath` for streamed writing and return an mp4-muxer-compatible
@@ -61,24 +66,50 @@ export async function openExportFileStream(filePath) {
     return next;
   };
  
+  // The batch being gathered: parts that follow each other in the file.
+  let batch = null; // { position, parts: Uint8Array[], size }
+
+  const flush = () => {
+    if (!batch) return;
+    const { position, parts, size } = batch;
+    batch = null;
+    enqueue(async () => {
+      let bytes = parts[0];
+      if (parts.length > 1) {
+        bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const part of parts) {
+          bytes.set(part, offset);
+          offset += part.byteLength;
+        }
+      }
+      // Tauri's FileHandle.seek(offset, whence) REQUIRES `whence` — without it
+      // the call fails with "missing required key whence" and the whole
+      // export aborts. Start = `position` is an absolute offset in the file.
+      await handle.seek(position, fs.SeekMode.Start);
+      await handle.write(bytes);
+      written += size;
+    });
+  };
+
   return {
     filePath,
  
     onData: (data, position) => {
       // `data` is a subarray of a chunk buffer the muxer has already dropped
-      // references to, so it is safe to hold across the await without copying.
-      enqueue(async () => {
-        // Tauri's FileHandle.seek(offset, whence) REQUIRES `whence` — without it
-        // the call fails with "missing required key whence" and the whole
-        // export aborts. Start = `position` is an absolute offset in the file.
-        await handle.seek(position, fs.SeekMode.Start);
-        await handle.write(data);
-        written += data.byteLength;
-      });
+      // references to, so it is safe to hold until the batch is written.
+      // A write that does not continue the batch (e.g. the muxer patching a
+      // header earlier in the file) flushes it first, so writes stay in order.
+      if (batch && position !== batch.position + batch.size) flush();
+      if (!batch) batch = { position, parts: [], size: 0 };
+      batch.parts.push(data);
+      batch.size += data.byteLength;
+      if (batch.size >= WRITE_BATCH_BYTES) flush();
     },
  
     /** Flush every pending write, close the file and report the byte count. */
     async close() {
+      flush();
       await chain;
       await handle.close();
       return written;
@@ -86,6 +117,7 @@ export async function openExportFileStream(filePath) {
  
     /** Stop early (abort/error): flush what we can, close, and delete the partial file. */
     async abort() {
+      batch = null;
       try {
         await chain;
       } catch {

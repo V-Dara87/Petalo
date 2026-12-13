@@ -53,6 +53,7 @@ import { buildAudioRenderPlan } from './audioRenderPlan.js';
 import { runFfmpeg } from '../services/ffmpegRunner.js';
 import { isTauri, joinPath, ensureDir, removeFileIfExists, statFile, readFileChunks } from '../services/tauriFsAdapter.js';
 import { exportTempFileName } from '../services/exportFileStream.js';
+import { openSequentialVideoReader } from './sequentialVideoReader.js';
 import {
   resolveTextRendererText,
   cssFontFamily,
@@ -290,13 +291,29 @@ export async function pickAvcCodec({ width, height, framerate, bitrate }) {
   );
 }
 
-export function createVideoFrameProvider() {
-  const videos = new Map(); // entityId -> HTMLVideoElement
+/**
+ * `sequential: true` (the export frame loop) decodes each clip in order with
+ * WebCodecs (sequentialVideoReader.js) instead of seeking a <video> per frame;
+ * a source it cannot decode falls back to the <video> element. Single-frame
+ * captures keep the default <video> path: they seek once anyway.
+ */
+export function createVideoFrameProvider({ sequential = false } = {}) {
+  const videos = new Map(); // entityId -> HTMLVideoElement | SequentialVideoReader
+  const readers = new Set();
  
   return {
     /** Create (if needed) and fully preload one <video> per entity, up front. */
     async preload(entityId, src) {
       if (videos.has(entityId)) return videos.get(entityId);
+
+      if (sequential) {
+        const reader = await openSequentialVideoReader(src);
+        if (reader) {
+          videos.set(entityId, reader);
+          readers.add(reader);
+          return reader;
+        }
+      }
  
       const video = document.createElement('video');
       video.crossOrigin = 'anonymous';
@@ -331,6 +348,10 @@ export function createVideoFrameProvider() {
      */
     async seekTo(entityId, src, videoComp, localTime, playbackRate = 1) {
       const video = videos.get(entityId) || (await this.preload(entityId, src));
+      if (readers.has(video)) {
+        await video.frameAt(localTime);
+        return;
+      }
       video.playbackRate = playbackRate;
       const clamped = Math.max(0, Math.min(localTime, video.duration || localTime));
  
@@ -342,8 +363,14 @@ export function createVideoFrameProvider() {
       await seeked;
     },
  
+    /**
+     * What to draw for this entity: its <video> element, or the sequential
+     * reader's canvas (same videoWidth/videoHeight contract for the code that
+     * draws it).
+     */
     getVideoElement(entityId) {
-      return videos.get(entityId) || null;
+      const video = videos.get(entityId) || null;
+      return video && readers.has(video) ? video.canvas : video;
     },
 
     /**
@@ -396,11 +423,16 @@ export function createVideoFrameProvider() {
  
     disposeAll() {
       for (const video of videos.values()) {
+        if (readers.has(video)) {
+          video.dispose();
+          continue;
+        }
         video.pause();
         video.removeAttribute('src');
         video.load();
       }
       videos.clear();
+      readers.clear();
     },
   };
 }
@@ -738,8 +770,8 @@ export async function drawExportFrame({
                 presetId: transitionState.presetId,
                 customGlsl: transitionState.customGlsl,
                 params: transitionState.params,
-                width: video.videoWidth || W,
-                height: video.videoHeight || H,
+                width: video.videoWidth || video.width || W,
+                height: video.videoHeight || video.height || H,
               });
               if (glCanvas) {
                 mediaToDraw = glCanvas;
@@ -1153,8 +1185,8 @@ function fitVideoToFrameCanvas(existing, video, W, H) {
   const c = canvas.getContext('2d');
   c.fillStyle = '#000000';
   c.fillRect(0, 0, cw, ch);
-  const mw = video.videoWidth || cw;
-  const mh = video.videoHeight || ch;
+  const mw = video.videoWidth || video.width || cw;
+  const mh = video.videoHeight || video.height || ch;
   const scale = Math.min(cw / mw, ch / mh);
   const dw = mw * scale;
   const dh = mh * scale;
@@ -1607,10 +1639,15 @@ async function urlToDataUri(url) {
 // Font-face CSS embedded into the snapshot so script text uses the same
 // fonts as the preview (an SVG <img> can't see the page's @font-face rules).
 let fontCssPromise = null;
-async function getEmbeddedFontCss() {
+/**
+ * Every @font-face rule of the page with its fonts embedded as data: URIs,
+ * as [{ family, css }]. Built once per export session (see
+ * clearExportDomCaches); a snapshot then embeds only the families it uses.
+ */
+async function getEmbeddedFontFaces() {
   if (fontCssPromise) return fontCssPromise;
   fontCssPromise = (async () => {
-    const chunks = [];
+    const faces = [];
     for (const sheet of Array.from(document.styleSheets)) {
       let rules;
       try {
@@ -1636,18 +1673,45 @@ async function getEmbeddedFontCss() {
           const data = await urlToDataUri(abs);
           if (data) css = css.split(m[0]).join(`url("${data}")`);
         }
-        chunks.push(css);
+        const family = (rule.style?.getPropertyValue('font-family') || '').trim().replace(/^["']|["']$/g, '');
+        faces.push({ family, css });
       }
     }
-    return chunks.join('\n');
-  })().catch(() => '');
+    return faces;
+  })().catch(() => []);
   return fontCssPromise;
+}
+
+/**
+ * Font CSS for one snapshot: only the @font-face rules whose family appears
+ * in the markup. Embedding every font (CJK fonts are megabytes each) into
+ * every frame's SVG made each snapshot slow to build and to decode.
+ */
+async function getEmbeddedFontCss(markup) {
+  const faces = await getEmbeddedFontFaces();
+  return faces
+    .filter((face) => !face.family || markup.includes(face.family))
+    .map((face) => face.css)
+    .join('\n');
+}
+
+// Snapshots keyed by their exact SVG input. Script DOM such as subtitles or a
+// title card is identical for many consecutive frames, so the decoded image
+// is reused instead of re-encoding and re-decoding the SVG every frame.
+const SNAPSHOT_CACHE_LIMIT = 16;
+const snapshotCache = new Map();
+function rememberSnapshot(key, img) {
+  snapshotCache.set(key, img);
+  if (snapshotCache.size > SNAPSHOT_CACHE_LIMIT) {
+    snapshotCache.delete(snapshotCache.keys().next().value);
+  }
 }
  
 /** Drop the cached font CSS (e.g. when the project's fonts may have changed). */
 export function clearExportDomCaches() {
   fontCssPromise = null;
   dataUriCache.clear();
+  snapshotCache.clear();
 }
  
 /**
@@ -1761,7 +1825,15 @@ async function rasterizeDomToImage(element, { hideCanvases }) {
  
     const serializer = new XMLSerializer();
     const markup = serializer.serializeToString(root);
-    const fontCss = await getEmbeddedFontCss();
+    const cacheKey = `${w}x${h}|${markup}`;
+    const cached = snapshotCache.get(cacheKey);
+    if (cached) {
+      // Refresh its place in the LRU order.
+      snapshotCache.delete(cacheKey);
+      snapshotCache.set(cacheKey, cached);
+      return cached;
+    }
+    const fontCss = await getEmbeddedFontCss(markup);
  
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
@@ -1786,6 +1858,7 @@ async function rasterizeDomToImage(element, { hideCanvases }) {
         // onload already fired; drawImage will still work
       }
     }
+    rememberSnapshot(cacheKey, img);
     return img;
   } catch (err) {
     console.warn('Export: DOM snapshot of script output failed:', err);

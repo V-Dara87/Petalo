@@ -33,6 +33,7 @@ import {
   getTransitionAudioWindows,
   mixdownAudio,
   encodeAudioTrack,
+  clearExportDomCaches,
 } from '../../engine/exportRunner';
 import {
   FFMPEG_FORMATS,
@@ -40,6 +41,7 @@ import {
   executeFfmpegExport,
   isFfmpegAvailable
 } from '../../services/ffmpegExportRunner';
+import { createExportProfile } from '../../engine/exportProfile';
 import './export-modal.css';
  
 /**
@@ -305,7 +307,9 @@ export function ExportModal({
         const ext = format;
         const defaultFileName = `${(projectName || 'blahblah-video').replace(/[\\/:*?"<>|]/g, '-')}_${encodeWidth}x${encodeHeight}.${ext}`;
         const filterName = isFfmpegEngine ? selectedFfmpegFormat.label : 'MP4 Video';
-        savePath = await save({
+        // Dev builds: E2E tests set the output path instead of the native dialog.
+        const testSavePath = import.meta.env.DEV ? window.__PETALO_TEST__?.exportSavePath : null;
+        savePath = testSavePath || await save({
           title: 'Save Rendered Video',
           defaultPath: defaultFileName,
           filters: [{ name: filterName, extensions: [ext] }],
@@ -325,8 +329,18 @@ export function ExportModal({
       }
     }
  
+    // Fonts or images may have changed since the last export.
+    clearExportDomCaches();
     const canvasContainers = createCanvasContainerPool();
-    const videoFrameProvider = createVideoFrameProvider();
+    const videoFrameProvider = createVideoFrameProvider({ sequential: true });
+    const profile = createExportProfile({
+      engine: isFfmpegEngine ? `ffmpeg:${ffmpegFormat}:${ffmpegQuality}` : 'webcodecs',
+      width: encodeWidth,
+      height: encodeHeight,
+      fps: targetFps,
+      frames: totalFrames,
+      duration: exportDuration,
+    });
  
     // Ensure any import-using scripts are bundled before the frame loop
     // starts (no-op when everything is already compiled or import-free).
@@ -356,6 +370,7 @@ export function ExportModal({
         throw new Error('This browser does not support WebCodecs (VideoEncoder), which MP4 export requires.');
       }
  
+      profile.begin('preload');
       // 1. Preload every video source once, up front — not per-frame, so
       // a slow-loading source doesn't stall in the middle of the frame
       // loop and so the per-frame loop below can stay purely a seek+draw.
@@ -393,6 +408,7 @@ export function ExportModal({
       // computeActiveEntitiesAtTime is for a single frame. Decode/encode
       // failures degrade to a silent export rather than aborting it — a
       // broken audio source shouldn't block getting the video.
+      profile.begin('audio');
       let mixedAudioBuffer = null;
       const hasWebCodecsAudio = typeof AudioEncoder !== 'undefined';
       if (!hasWebCodecsAudio) {
@@ -551,8 +567,10 @@ export function ExportModal({
       // index, per the roadmap's Remotion-style contract. Cancellation is
       // checked once per frame (frame-by-frame processing makes this a
       // natural, cheap check rather than something bolted on afterward).
+      profile.begin('frames');
       for (let i = 0; i < totalFrames; i++) {
         if (abortRef.current) break;
+        let lap = performance.now();
         if (encoderError) throw encoderError;
  
         const time = exportStartTime + i / targetFps;
@@ -615,6 +633,7 @@ export function ExportModal({
         );
  
         if (abortRef.current) break;
+        lap = profile.lap('seek', lap);
  
         // drawExportFrame is async: script-built DOM (Canvas/React components)
         // is rasterized through an SVG snapshot, which must finish decoding
@@ -646,6 +665,7 @@ export function ExportModal({
           },
         });
  
+        lap = profile.lap('draw', lap);
         const frameTimestampUs = Math.round((i / targetFps) * 1_000_000);
         const frameDurationUs = Math.round(1_000_000 / targetFps);
         const videoFrame = new VideoFrame(renderCanvas, {
@@ -657,6 +677,7 @@ export function ExportModal({
         // performance reasonable in the output file.
         videoEncoder.encode(videoFrame, { keyFrame: i % (targetFps * 2) === 0 });
         videoFrame.close();
+        lap = profile.lap('encode', lap);
  
         // Let the encoder breathe rather than queuing every frame
         // instantly — avoids unbounded internal encoder queue growth on
@@ -673,6 +694,7 @@ export function ExportModal({
           });
         }
         if (encoderError) throw encoderError;
+        lap = profile.lap('encoderWait', lap);
  
         setCurrentSec(time);
         const rawPct = Math.min(99, Math.round(((i + 1) / totalFrames) * 100));
@@ -698,6 +720,7 @@ export function ExportModal({
         return;
       }
  
+      profile.begin('flush');
       await videoEncoder.flush();
       videoEncoder.close();
       if (encoderError) throw encoderError;
@@ -709,6 +732,7 @@ export function ExportModal({
       // loop keeps the progress bar meaningfully tied to video frames
       // throughout, with a short distinct "muxing audio" tail rather than
       // splitting the bar's meaning across two interleaved phases.
+      profile.begin('audioEncode');
       if (mixedAudioBuffer) {
         setAudioStatus('encoding');
         try {
@@ -726,6 +750,7 @@ export function ExportModal({
         }
       }
  
+      profile.begin('finalize');
       muxer.finalize();
  
       // Streamed path: every chunk was already written at its absolute offset
@@ -749,6 +774,7 @@ export function ExportModal({
 
         if (isFfmpegEngine && tempIntermediatePath) {
           setExportPhase('ffmpeg');
+          profile.begin('ffmpeg');
           const { remove } = await import('@tauri-apps/plugin-fs');
           await executeFfmpegExport({
             inputPath: tempIntermediatePath,
@@ -787,7 +813,9 @@ export function ExportModal({
         setDownloadUrl(url);
       }
       setProgress(100);
+      profile.finish({ ok: true, outputPath: savePath });
     } catch (err) {
+      profile.finish({ ok: false, error: String(err?.message || err) });
       console.error('Export error:', err);
       setErrorMessage(`Export failed: ${err.message || err}`);
       try {
