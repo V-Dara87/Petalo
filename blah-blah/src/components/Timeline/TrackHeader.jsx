@@ -14,6 +14,8 @@ import {
   ArrowLeftToLine,
   ChevronsLeft,
   SlidersHorizontal,
+  ArrowUpToLine,
+  ArrowDownToLine,
 } from 'lucide-react';
 import { TRACK_HEIGHT, clampTrackHeight } from '../../utils/timelineLayout';
 import { usePlaybackStore } from '../../hooks/PlaybackContext';
@@ -34,6 +36,7 @@ export const TrackHeader = memo(function TrackHeader({
   defaultTrackHeight = TRACK_HEIGHT,
   onUpdateTrack,
   onDeleteTrack,
+  onInsertTrack,
   canDeleteTrack = false,
   onAddEmptyClip,
   isRecordingTarget,
@@ -335,6 +338,25 @@ export const TrackHeader = memo(function TrackHeader({
  
     {menu && (
       <ContextMenu x={menu.x} y={menu.y} onClose={closeMenu} className="clip-context-menu" minWidth={200}>
+        {onInsertTrack && (
+          <>
+            <button
+              className="ctx-menu-item ctx-menu-row"
+              onClick={() => { closeMenu(); onInsertTrack(track.id, 'above'); }}
+              title={`Insert an empty track above ${track.name}`}
+            >
+              <span className="ctx-menu-label"><ArrowUpToLine size={12} /> Insert Track Above</span>
+            </button>
+            <button
+              className="ctx-menu-item ctx-menu-row"
+              onClick={() => { closeMenu(); onInsertTrack(track.id, 'below'); }}
+              title={`Insert an empty track below ${track.name}`}
+            >
+              <span className="ctx-menu-label"><ArrowDownToLine size={12} /> Insert Track Below</span>
+            </button>
+            <div className="ctx-menu-divider" />
+          </>
+        )}
         <button
           className="ctx-menu-item ctx-menu-row"
           onClick={() => runUpdates(gapUpdates, gapUnavailableReason)}

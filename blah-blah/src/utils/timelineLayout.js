@@ -27,6 +27,8 @@ export function clampTrackHeight(height) {
  * 40px regardless of zoom.
  */
 export function getTickIntervalSeconds(pixelsPerSecond) {
+  if (pixelsPerSecond >= 800) return 0.1;
+  if (pixelsPerSecond >= 400) return 0.25;
   if (pixelsPerSecond >= 100) return 0.5;
   if (pixelsPerSecond >= 60) return 1;
   if (pixelsPerSecond >= 30) return 2;

@@ -21,9 +21,27 @@ import { DEFAULT_PIXELS_PER_SECOND } from '../types';
  */
 
 export const MIN_PIXELS_PER_SECOND = 4;
-export const MAX_PIXELS_PER_SECOND = 240;
-/** Step used by the toolbar zoom buttons and the keyboard zoom shortcuts. */
-export const ZOOM_STEP = 15;
+/** Deep enough to place cuts on single words and frames of a voice-over. */
+export const MAX_PIXELS_PER_SECOND = 2000;
+/**
+ * Factor used by the toolbar zoom buttons and the keyboard zoom shortcuts.
+ * Multiplicative, so one click is the same visual step at every zoom level
+ * (a fixed px/s step was huge when zoomed out and invisible when zoomed in).
+ */
+export const ZOOM_FACTOR = 1.25;
+/**
+ * Widest the timeline content may get. Chromium (WebView2) stops laying out
+ * elements past ~33.5M px; staying well under it keeps native scrolling sane
+ * on very long projects, where it lowers the effective max zoom.
+ */
+export const MAX_TIMELINE_WIDTH_PX = 16_000_000;
+
+/** Clamp a zoom level to the allowed range for a project of this length. */
+export function clampPixelsPerSecond(pps, totalDuration = 0) {
+  const widthCap = totalDuration > 0 ? MAX_TIMELINE_WIDTH_PX / totalDuration : Infinity;
+  const max = Math.max(MIN_PIXELS_PER_SECOND, Math.min(MAX_PIXELS_PER_SECOND, widthCap));
+  return Math.max(MIN_PIXELS_PER_SECOND, Math.min(max, pps));
+}
 
 const TimelineViewContext = createContext(null);
 
@@ -31,11 +49,11 @@ export function TimelineViewProvider({ children }) {
   const [pixelsPerSecond, setPixelsPerSecond] = useState(DEFAULT_PIXELS_PER_SECOND);
 
   const zoomIn = useCallback(() => {
-    setPixelsPerSecond((prev) => Math.min(prev + ZOOM_STEP, MAX_PIXELS_PER_SECOND));
+    setPixelsPerSecond((prev) => clampPixelsPerSecond(prev * ZOOM_FACTOR));
   }, []);
 
   const zoomOut = useCallback(() => {
-    setPixelsPerSecond((prev) => Math.max(prev - ZOOM_STEP, MIN_PIXELS_PER_SECOND));
+    setPixelsPerSecond((prev) => clampPixelsPerSecond(prev / ZOOM_FACTOR));
   }, []);
 
   const value = useMemo(

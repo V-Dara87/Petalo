@@ -280,7 +280,7 @@ export const TimelineDockPanel = memo(function TimelineDockPanel() {
     setSelectedEntityId, setSelectedIds,
     handleUpdateEntity, handleUpdateClips, handleDuplicateClips, handleDeleteEntity,
     onCopySelected, onCutSelected, onPasteClips,
-    handleUpdateTrack, handleDeleteTrack,
+    handleUpdateTrack, handleDeleteTrack, handleInsertTrack,
     handleAddTrack, handleAddEmptyClip, handleAddTransitionClip,
     handleDropItemOnTrack, handleAttachScriptToEntity,
     onAddMediaAsset,
@@ -377,6 +377,7 @@ export const TimelineDockPanel = memo(function TimelineDockPanel() {
         defaultTrackHeight={editorSettings?.defaultTrackHeight}
         onUpdateTrack={handleUpdateTrack}
         onDeleteTrack={handleDeleteTrack}
+        onInsertTrack={handleInsertTrack}
         onAddTrack={handleAddTrack}
         onAddEmptyClip={handleAddEmptyClip}
         onAddTransitionClip={handleAddTransitionClip}

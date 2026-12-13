@@ -14,6 +14,7 @@ import { splitSubtitleTrack } from '../utils/subtitlePhraseEdit';
 import { applyClipOverlapPolicy } from '../utils/overlapPolicy';
 import { getClipOverlapMode } from '../services/editorSettings';
 import { showNotice } from '../utils/notice';
+import { createLayerTrack, insertTrack } from '../utils/trackInsert';
 
 const OVERLAP_BLOCKED_MESSAGE = 'Clips can\'t overlap on the same track (Settings > System > Overlapping clips).';
 
@@ -1363,23 +1364,13 @@ export function useEntityActions({
  
   // Track management
   const handleAddTrack = () => {
-    const nextNum = tracks.length + 1;
-    setTracks((prev) => [
-      ...prev,
-      {
-        id: `track-${crypto.randomUUID()}`,
-        name: `Track ${nextNum}`,
-        type: 'layer',
-        parentTrackId: null,
-        muted: false,
-        locked: false,
-        visible: true,
-        volume: 1.0,
-        fx: [],
-        fxBypassAll: false,
-      },
-    ]);
+    setTracks((prev) => [...prev, createLayerTrack(prev)]);
   };
+
+  // Insert an empty track directly above or below another one.
+  const handleInsertTrack = useCallback((anchorTrackId, where = 'below') => {
+    setTracks((prev) => insertTrack(prev, createLayerTrack(prev), anchorTrackId, where));
+  }, [setTracks]);
  
   // Coalesced for the same reason as handleUpdateEntity — track volume
   // sliders etc. fire continuously while dragging.
@@ -1412,6 +1403,7 @@ export function useEntityActions({
     handleDropItemOnTrack,
     handleAttachScriptToEntity,
     handleAddTrack,
+    handleInsertTrack,
     handleUpdateTrack,
     handleDeleteTrack,
     handleDetachPrefab,
