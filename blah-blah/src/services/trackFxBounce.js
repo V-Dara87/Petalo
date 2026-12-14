@@ -134,7 +134,9 @@ function newRenderSession() {
  * crossfades apply, exactly as in export; every other track is skipped.
  */
 export function dryTrackPlan({ track, entities, tracks, mediaAssets, exportStartTime, exportDuration, sampleRate }) {
-  const dryTrack = { ...track, volume: 1, muted: false, solo: false, fx: [], fxBypassAll: true };
+  // Ducking is a fader move: it is applied to the bounce (withWetBounces),
+  // not baked in before the Insert Chain.
+  const dryTrack = { ...track, volume: 1, muted: false, solo: false, fx: [], fxBypassAll: true, ducking: null };
   const allTracks = (Array.isArray(tracks) && tracks.length > 0 ? tracks : [track])
     .map((item) => (item.id === track.id ? dryTrack : { ...item, solo: false }));
   if (!allTracks.some((item) => item.id === track.id)) allTracks.push(dryTrack);

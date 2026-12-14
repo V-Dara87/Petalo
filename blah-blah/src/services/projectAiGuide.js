@@ -47,6 +47,8 @@ you change anything.
    moving clips.
 4. To make room or close a gap, use \`blahblah timeline ripple-insert\` and
    \`ripple-close\` instead of moving clips one by one.
+5. Sound: \`blahblah audio fade\` for fades, \`blahblah audio duck\` to lower
+   music under the voice, \`blahblah timeline cut-silence\` to cut pauses.
 
 ## How to check your work
 

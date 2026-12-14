@@ -18,8 +18,9 @@
  * parent-child / transition strip / silence-cut overlay / export-range dimming
  * / live-recording preview).
  */
+import { clipFadeOf } from '../../../engine/audioEnvelope.js';
 import { getTickIntervalSeconds } from '../../../utils/timelineLayout.js';
-import { cursorForZone, trimZoneWidth, subtitleStripRect, phraseBox } from '../../../utils/timelineScene.js';
+import { cursorForZone, trimZoneWidth, subtitleStripRect, phraseBox, fadeComponentOf, fadeHandlePositions } from '../../../utils/timelineScene.js';
 import { drawWaveformEnvelope, drawWaveformPlaceholder } from './drawWaveform.js';
 
 /**
@@ -540,6 +541,10 @@ function drawClipCard(ctx, {
     }
   }
 
+  // Volume fades (AudioSource fadeIn / fadeOut): the faded-out corner is
+  // shaded and the ramp drawn as a line, as in a DAW.
+  drawClipFades(ctx, { item, x, y, w, h, showHandles: (isSelected || isHovered) && !item.isLocked });
+
   // Text: the title top-left and the duration bottom-right, exactly as the DOM
   // card lays them out (`.clip-content-box` padding 4px 6px, `justify-content:
   // space-between`, title 10px/600 white after a 12px type icon, duration 8px
@@ -958,6 +963,62 @@ function drawLasso(ctx, { lasso, theme }) {
   ctx.strokeStyle = theme.accentBright;
   ctx.lineWidth = 1;
   ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+  ctx.restore();
+}
+
+/**
+ * Shade a clip's fade-in / fade-out corners (clipFadeOf in audioEnvelope.js:
+ * the sound component's fadeIn / fadeOut, scaled to fit the clip).
+ */
+function drawClipFades(ctx, { item, x, y, w, h, showHandles }) {
+  const clip = item.clip;
+  const comp = fadeComponentOf(clip);
+  if (showHandles && comp) {
+    // Drag targets for the fades (fadeHandlePositions: same spot the hit test uses).
+    const handles = fadeHandlePositions(item);
+    if (handles) {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.lineWidth = 1;
+      for (const hx of [handles.inX, handles.outX]) {
+        ctx.fillRect(Math.round(hx) - 3, handles.y, 6, 6);
+        ctx.strokeRect(Math.round(hx) - 3.5, handles.y - 0.5, 7, 7);
+      }
+    }
+  }
+  const fade = comp ? clipFadeOf(clip, comp) : null;
+  if (!fade || !(clip.duration > 0) || w < 4) return;
+  const inW = (fade.fadeIn / clip.duration) * w;
+  const outW = (fade.fadeOut / clip.duration) * w;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+  ctx.lineWidth = 1;
+  if (inW >= 1) {
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + inW, y);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x, y + h);
+    ctx.lineTo(x + inW, y);
+    ctx.stroke();
+  }
+  if (outW >= 1) {
+    const ex = x + w;
+    ctx.beginPath();
+    ctx.moveTo(ex, y);
+    ctx.lineTo(ex - outW, y);
+    ctx.lineTo(ex, y + h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(ex - outW, y);
+    ctx.lineTo(ex, y + h);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 

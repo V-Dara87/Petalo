@@ -4,7 +4,7 @@ import { Scissors, Copy, ClipboardPaste, ArrowLeftToLine, Unlink, Link2, Message
 import { addNoteAt } from '../../../hooks/notesStore';
 import { DEFAULT_RANGE_SECONDS } from '../../../services/notesCore';
 import { rippleClipIds, rippleMinDelta } from '../../../utils/rippleMove';
-import { buildTimelineScene, CLIP_ZONES, isPhraseZone } from '../../../utils/timelineScene';
+import { buildTimelineScene, CLIP_ZONES, isPhraseZone, fadeComponentOf } from '../../../utils/timelineScene';
 import { getSubtitleTrack, replaceSubtitleTrack, movePhrase, resizePhrase } from '../../../utils/subtitlePhraseEdit';
 import { readTimelineTheme, drawTimelineScene, waveformRectFor, wantsWaveform, cursorForZone } from './drawTimeline';
 import { bucketsForCard } from './drawWaveform';
@@ -1472,6 +1472,78 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   }, [scrollRef, getSnappedTime, onSelectClip, onUpdateClip]);
 
   /**
+   * Drag a clip's fade-in / fade-out handle (FADE_IN / FADE_OUT zone). The
+   * fade is stored on the clip's sound component (audioEnvelope.js); one
+   * commit per gesture, Escape cancels, like the phrase drag above.
+   */
+  const startFadeDrag = useCallback((event, hit, side) => {
+    const clip = hit.item.clip;
+    const { pixelsPerSecond: pps } = latestRef.current;
+    const comp = fadeComponentOf(clip);
+    if (!clip || !pps || !comp || !(clip.duration > 0)) return;
+    const key = side === 'in' ? 'fadeIn' : 'fadeOut';
+    const otherKey = side === 'in' ? 'fadeOut' : 'fadeIn';
+    const orig = Number(comp[key]) || 0;
+    const room = Math.max(0, clip.duration - (Number(comp[otherKey]) || 0));
+    const startX = event.clientX;
+    let latest = null;
+    let frameId = null;
+
+    const process = () => {
+      frameId = null;
+      if (!latest) return;
+      const delta = (latest.clientX - startX) / pps;
+      let next = side === 'in' ? orig + delta : orig - delta;
+      next = Math.round(Math.min(room, Math.max(0, next)) * 100) / 100;
+      const components = clip.components.map((c) => (c === comp ? { ...c, [key]: next } : c));
+      setDragPreview([{ id: clip.id, updates: { components } }]);
+    };
+    const onMove = (moveEvent) => {
+      latest = moveEvent;
+      if (frameId == null) frameId = requestAnimationFrame(process);
+    };
+    const remove = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+    const onKeyDown = (keyEvent) => {
+      if (keyEvent.key !== 'Escape') return;
+      keyEvent.preventDefault();
+      if (frameId != null) cancelAnimationFrame(frameId);
+      dragActiveRef.current = false;
+      clearDragPreview();
+      setTimelineDragging(false);
+      remove();
+    };
+    const onUp = () => {
+      if (frameId != null) cancelAnimationFrame(frameId);
+      if (latest) process();
+      const batch = dragPreviewUpdates(getDragPreview(), [clip]);
+      dragActiveRef.current = false;
+      setTimelineDragging(false);
+      onSelectClip?.(clip.id);
+      if (batch.length > 0) {
+        holdPreviewUntilNextScene();
+        startTransition(() => {
+          batch.forEach((u) => onUpdateClip?.(u.id, u.updates));
+        });
+      } else {
+        clearDragPreview();
+      }
+      remove();
+    };
+
+    dragActiveRef.current = true;
+    setTimelineDragging(true);
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('keydown', onKeyDown);
+  }, [onSelectClip, onUpdateClip]);
+
+  /**
    * Begin a transition's edge resize (TRANSITION_EDGE_LEFT / _RIGHT zone),
    * mirroring TransitionClipItem.jsx's `makeEdgePointerDown` verbatim (plan
    * step 5) — see the file header for the behavioural summary. `hit` is the
@@ -1674,6 +1746,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startPhraseDrag(event, press.hit, zone === CLIP_ZONES.PHRASE_TRIM_LEFT ? 'left' : zone === CLIP_ZONES.PHRASE_TRIM_RIGHT ? 'right' : 'move');
           return;
         }
+        if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) {
+          pressRef.current = null;
+          startFadeDrag(event, press.hit, zone === CLIP_ZONES.FADE_IN ? 'in' : 'out');
+          return;
+        }
         if (zone === CLIP_ZONES.PICKWHIP) {
           pressRef.current = null;
           startPickwhipDrag(event, press.hit);
@@ -1720,7 +1797,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       hoverRef.current = nextHover;
       schedule();
     }
-  }, [hitTestAtClientPoint, schedule, startMoveDrag, startTrimDrag, startPhraseDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [hitTestAtClientPoint, schedule, startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
   const handlePointerLeave = useCallback((event) => {
     if (lassoDragRef.current) return;
@@ -1747,6 +1824,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startTransitionEdgeDrag(event, press.hit, zone === CLIP_ZONES.TRANSITION_EDGE_LEFT ? 'start' : 'end');
         } else if (zone === CLIP_ZONES.PICKWHIP) {
           startPickwhipDrag(event, press.hit);
+        } else if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) {
+          startFadeDrag(event, press.hit, zone === CLIP_ZONES.FADE_IN ? 'in' : 'out');
         } else if (isPhraseZone(zone)) {
           startPhraseDrag(event, press.hit, zone === CLIP_ZONES.PHRASE_TRIM_LEFT ? 'left' : zone === CLIP_ZONES.PHRASE_TRIM_RIGHT ? 'right' : 'move');
         }
@@ -1763,7 +1842,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       hoverRef.current = null;
       setHoverVersion((v) => v + 1);
     }
-  }, [startMoveDrag, startTrimDrag, startPhraseDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
  
   /**

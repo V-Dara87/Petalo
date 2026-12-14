@@ -305,6 +305,25 @@
   color: var(--unity-text-dim);
 }
  
+/* ── Auto-duck ── */
+.mixer-duck {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mixer-duck-select {
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+  font-size: 9px;
+  color: var(--unity-text-muted);
+  background: var(--unity-hover);
+  border: 1px solid var(--unity-border-light);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
 /* ── Buttons ── */
 .mixer-strip-buttons {
   display: flex;

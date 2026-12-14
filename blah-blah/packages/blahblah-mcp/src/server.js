@@ -60,6 +60,8 @@ import {
   markChapter,
   planClipSilenceCut,
   cutClipSilence,
+  setClipFade,
+  setTrackDucking,
 } from '../../blahblah-core/src/index.js';
 
 // Every edit keeps the project.json it replaced in .blahblah-history/, labelled
@@ -583,6 +585,41 @@ export const TOOLS = [
     },
   },
   {
+    name: 'blahblah_audio_fade',
+    description:
+      'Sets a clip\'s volume fade in / fade out in seconds from its edges (0 removes). A video whose sound is a linked audio clip gets the fade on that audio clip. Heard in the preview and the export.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        clipId: { type: 'string' },
+        fadeIn: { type: 'number', minimum: 0 },
+        fadeOut: { type: 'number', minimum: 0 },
+      },
+      required: ['dir', 'clipId'],
+    },
+  },
+  {
+    name: 'blahblah_audio_duck',
+    description:
+      'Auto-ducking: the track (e.g. music) gets amountDb quieter while any clip on the under tracks (e.g. the voice) sounds, ramping down attack seconds before and back up release seconds after. off: true removes it.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        trackId: { type: 'string', description: 'The track to lower (music)' },
+        under: { type: 'array', items: { type: 'string' }, description: 'Track ids that trigger it (voice)' },
+        amountDb: { type: 'number', description: 'Default -12' },
+        attack: { type: 'number', description: 'Seconds, default 0.25' },
+        release: { type: 'number', description: 'Seconds, default 0.6' },
+        off: { type: 'boolean' },
+      },
+      required: ['dir', 'trackId'],
+    },
+  },
+  {
     name: 'blahblah_timeline_cut_silence',
     description:
       'Cuts the pauses out of a voice or video clip: measures silences in its media with ffmpeg, keeps the spoken pieces (with a little padding), closes the gaps and moves later clips left. Linked child clips and subtitle clips inside it are cut with it. dryRun: true only reports what would be cut. Returns overlapping: clips on other tracks that play during the cut clip and did not move.',
@@ -776,6 +813,26 @@ export async function handleToolCall(name, args = {}) {
           end: args.end,
           trackIds: args.trackIds || null,
           removeInside: args.removeInside === true,
+        })
+      );
+    }
+    case 'blahblah_audio_fade': {
+      const dir = requireDir(args);
+      const clips = await updateProject(dir, (p) =>
+        setClipFade(p, { id: args.clipId, fadeIn: args.fadeIn, fadeOut: args.fadeOut })
+      );
+      return { clips };
+    }
+    case 'blahblah_audio_duck': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (p) =>
+        setTrackDucking(p, {
+          trackId: args.trackId,
+          under: args.under,
+          amountDb: args.amountDb,
+          attack: args.attack,
+          release: args.release,
+          off: args.off === true,
         })
       );
     }

@@ -11,3 +11,4 @@ export * from './history.js';
 export * from './timeline.js';
 export * from './chapters.js';
 export * from './silence.js';
+export * from './audio.js';

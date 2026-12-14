@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { setMediaElementVolume, setMediaElementRate, resumeAudioContext, disconnectMediaGainChain } from '../utils/mediaAudio';
 import { resolveEffectiveVolume, findEntityTrack } from '../utils/trackAudio';
+import { computeDuckingByTrack, clipEnvelopeGainAt } from '../engine/audioRenderPlan';
 import { resolveTransitionAudioForEntity } from '../engine/renderPipeline';
 import { isTrackFxPreviewActive } from '../utils/trackFxStore';
  
@@ -64,6 +65,11 @@ export function useMediaSync({ entities, activeVideoItems, computedEntities, cur
   const entityMap = useMemo(() => new Map((entities || []).map((e) => [e.id, e])), [entities]);
   const entityMapRef = useRef(entityMap);
   entityMapRef.current = entityMap;
+  // Track ducking windows (audioRenderPlan.computeDuckingByTrack): the same
+  // envelope the export applies, evaluated at the playhead below.
+  const ducking = useMemo(() => computeDuckingByTrack(entities || [], tracks), [entities, tracks]);
+  const duckingRef = useRef(ducking);
+  duckingRef.current = ducking;
  
   // Video — elements are created declaratively in JSX (ref callback sets
   // videoRefs.current[entity.id]); this effect only drives an existing element.
@@ -154,6 +160,7 @@ export function useMediaSync({ entities, activeVideoItems, computedEntities, cur
           // touching a transition.
           const videoTransitionAudio = resolveTransitionAudioForEntity(entity, transitionAudioWindows, entityMapRef.current);
           if (videoTransitionAudio) effectiveVolume *= videoTransitionAudio.gainAt(currentTime);
+          if (effectiveVolume > 0) effectiveVolume *= clipEnvelopeGainAt(entity, videoComp, track?.id, duckingRef.current, currentTime);
           applyVolumeIfChanged(vidEl, effectiveVolume, track?.id);
           applyRateIfChanged(vidEl, speed);
  
@@ -275,6 +282,7 @@ export function useMediaSync({ entities, activeVideoItems, computedEntities, cur
           // clip that happens to be a transition side directly.
           const audioTransitionAudio = resolveTransitionAudioForEntity(entity, transitionAudioWindows, entityMapRef.current);
           if (audioTransitionAudio) effectiveVolume *= audioTransitionAudio.gainAt(currentTime);
+          effectiveVolume *= clipEnvelopeGainAt(entity, audioComp, track?.id, duckingRef.current, currentTime);
           applyVolumeIfChanged(aud, effectiveVolume, track?.id);
           applyRateIfChanged(aud, speed);
  

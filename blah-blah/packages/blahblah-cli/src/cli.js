@@ -54,6 +54,8 @@ import {
   markChapter,
   planClipSilenceCut,
   cutClipSilence,
+  setClipFade,
+  setTrackDucking,
 } from '../../blahblah-core/src/index.js';
 
 // Label of the command being run, recorded with every project.json backup
@@ -186,6 +188,11 @@ Usage:
 
   blahblah timeline ripple-insert --at <sec> --amount <sec> [--tracks <id,id>] [--dir <path>] [--json]
   blahblah timeline ripple-close --start <sec> --end <sec> [--tracks <id,id>] [--remove-inside] [--dir <path>] [--json]
+  blahblah audio fade --id <clip> [--in <sec>] [--out <sec>] [--dir <path>] [--json]
+  blahblah audio duck --track <musicTrack> --under <voiceTrack,...> [--amount <-12 dB>] [--attack <0.25>] [--release <0.6>] [--dir <path>] [--json]
+  blahblah audio duck --track <musicTrack> --off
+      (fades and ducking are heard in the preview and the export)
+
   blahblah timeline cut-silence --id <clip> [--noise-db <-35>] [--min-silence <0.4>] [--pad <0.1>] [--min-keep <0.15>]
                                 [--no-ripple] [--tracks <id,id>] [--dry-run] [--dir <path>] [--json]
       (cuts the pauses out of a voice/video clip, closes the gaps, cuts its subtitle clips too)
@@ -561,6 +568,43 @@ Usage:
         return;
       }
       throw new Error(`Unknown render subcommand: "${subcommand}"`);
+    }
+
+    // ─── AUDIO COMMANDS ────────────────────────────────────────────────────
+    if (command === 'audio') {
+      if (subcommand === 'fade') {
+        const id = options.id || positional[2];
+        if (!id) throw new Error('--id <clipId> is required.');
+        if (options.in === undefined && options.out === undefined) throw new Error('Give --in <sec> and/or --out <sec>.');
+        const res = await updateProject(projectDir, (project) =>
+          setClipFade(project, {
+            id,
+            fadeIn: options.in === undefined ? undefined : numberOption(options, 'in'),
+            fadeOut: options.out === undefined ? undefined : numberOption(options, 'out'),
+          })
+        );
+        printOutput(res, options, res.map((r) => `✓ ${r.name || r.id}: fade in ${r.fadeIn}s, fade out ${r.fadeOut}s`).join('\n'));
+        return;
+      }
+      if (subcommand === 'duck') {
+        const trackId = options.track || positional[2];
+        if (!trackId) throw new Error('--track <trackId> is required (the music track).');
+        const res = await updateProject(projectDir, (project) =>
+          setTrackDucking(project, {
+            trackId,
+            under: listOption(options, 'under'),
+            amountDb: options.amount === undefined ? undefined : numberOption(options, 'amount'),
+            attack: options.attack === undefined ? undefined : numberOption(options, 'attack'),
+            release: options.release === undefined ? undefined : numberOption(options, 'release'),
+            off: options.off === true,
+          })
+        );
+        printOutput(res, options, res.ducking
+          ? `✓ ${trackId} ducks ${res.ducking.amountDb} dB under ${res.ducking.by.join(', ')} (attack ${res.ducking.attack}s, release ${res.ducking.release}s).`
+          : `✓ ${trackId} no longer ducks.`);
+        return;
+      }
+      throw new Error(`Unknown audio subcommand: ${subcommand}`);
     }
 
     // ─── TIMELINE COMMANDS ─────────────────────────────────────────────────

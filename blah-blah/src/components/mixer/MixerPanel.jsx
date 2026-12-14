@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { resolveEffectiveVolume } from '../../utils/trackAudio';
+import { DEFAULT_DUCKING } from '../../engine/audioEnvelope';
 import { getTrackPeakDb, METER_FLOOR_DB } from '../../utils/mediaAudio';
 import { isTimelineDragging } from '../../utils/dragState';
 import { usePlaybackStore } from '../../hooks/PlaybackContext';
@@ -172,6 +173,47 @@ const Fader = memo(function Fader({ volume, onChange }) {
   );
 });
  
+const DUCK_AMOUNTS_DB = [-6, -12, -18, -24];
+
+/**
+ * Auto-ducking: lower this track while another track (the voice) sounds.
+ * Stored as track.ducking (engine/audioEnvelope.js); preview and export
+ * both apply it.
+ */
+function DuckControl({ track, allTracks, onUpdateTrack }) {
+  const ducking = track.ducking && track.ducking.enabled !== false ? track.ducking : null;
+  const by = ducking?.by?.[0] || '';
+  const amountDb = Number.isFinite(Number(ducking?.amountDb)) ? Number(ducking.amountDb) : DEFAULT_DUCKING.amountDb;
+  const others = (allTracks || []).filter((t) => t.id !== track.id);
+  return (
+    <div className="mixer-duck" title="Auto-duck: this track gets quieter while the chosen track plays (e.g. music under a voice).">
+      <select
+        className="mixer-duck-select"
+        value={by}
+        onChange={(e) => onUpdateTrack(track.id, {
+          ducking: e.target.value ? { ...DEFAULT_DUCKING, ...ducking, by: [e.target.value], enabled: true } : null,
+        })}
+      >
+        <option value="">No duck</option>
+        {others.map((t) => (
+          <option key={t.id} value={t.id}>Duck under {t.name}</option>
+        ))}
+      </select>
+      {ducking && (
+        <select
+          className="mixer-duck-select"
+          value={String(amountDb)}
+          onChange={(e) => onUpdateTrack(track.id, { ducking: { ...ducking, amountDb: Number(e.target.value) } })}
+        >
+          {[...new Set([...DUCK_AMOUNTS_DB, amountDb])].sort((a, b) => b - a).map((db) => (
+            <option key={db} value={String(db)}>{db} dB</option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
 /**
  * One channel strip: name, plugin slot (inert placeholder), clip lamp +
  * peak readout, fader with a dB scale next to a live meter, the fader's dB
@@ -270,6 +312,8 @@ const MixerStrip = memo(function MixerStrip({
         <span className="mixer-fader-unit"> dB</span>
       </div>
  
+      <DuckControl track={track} allTracks={allTracks} onUpdateTrack={onUpdateTrack} />
+
       <div className="mixer-strip-buttons">
         <button
           type="button"
