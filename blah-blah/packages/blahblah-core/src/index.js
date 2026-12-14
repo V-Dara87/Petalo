@@ -12,3 +12,4 @@ export * from './timeline.js';
 export * from './chapters.js';
 export * from './silence.js';
 export * from './audio.js';
+export * from './thumbnail.js';

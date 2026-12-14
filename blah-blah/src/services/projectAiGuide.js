@@ -63,6 +63,8 @@ you change anything.
 - \`blahblah subtitle export --out subtitles.srt\` writes subtitles with video
   times, for upload.
 - \`blahblah chapters\` writes YouTube chapter lines from the clips.
+- \`blahblah render thumbnail --time <sec>\` saves the frame there as a
+  YouTube thumbnail (1280x720 JPG under 2 MB). Build it on the timeline first.
 - If something went wrong: \`blahblah history list\`, then
   \`blahblah history restore <file>\`.
 

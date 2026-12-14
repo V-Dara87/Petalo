@@ -62,6 +62,8 @@ import {
   cutClipSilence,
   setClipFade,
   setTrackDucking,
+  requestEditorFramePng,
+  writeThumbnailJpeg,
 } from '../../blahblah-core/src/index.js';
 
 // Every edit keeps the project.json it replaced in .blahblah-history/, labelled
@@ -585,6 +587,21 @@ export const TOOLS = [
     },
   },
   {
+    name: 'blahblah_render_thumbnail',
+    description:
+      'Makes a YouTube thumbnail from the frame at time: the real frame from the open BlahBlah editor, cropped to fill 1280x720, saved as JPG under 2 MB. Compose it on the timeline first (e.g. a title clip over a still). Needs the app open on this project.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        time: { type: 'number', minimum: 0 },
+        outFile: { type: 'string', description: '.jpg path inside the project folder (default thumbnail.jpg)' },
+      },
+      required: ['dir', 'time'],
+    },
+  },
+  {
     name: 'blahblah_audio_fade',
     description:
       'Sets a clip\'s volume fade in / fade out in seconds from its edges (0 removes). A video whose sound is a linked audio clip gets the fade on that audio clip. Heard in the preview and the export.',
@@ -815,6 +832,13 @@ export async function handleToolCall(name, args = {}) {
           removeInside: args.removeInside === true,
         })
       );
+    }
+    case 'blahblah_render_thumbnail': {
+      const dir = requireDir(args);
+      const out = resolveOutFile(dir, args.outFile || 'thumbnail.jpg', ['.jpg', '.jpeg']);
+      const png = await requestEditorFramePng(dir, { time: args.time, maxSize: 0 });
+      if (!png) throw new Error('The editor did not answer. Open this project in BlahBlah and try again.');
+      return { time: args.time, ...(await writeThumbnailJpeg(png, out)) };
     }
     case 'blahblah_audio_fade': {
       const dir = requireDir(args);

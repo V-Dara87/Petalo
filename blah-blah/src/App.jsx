@@ -52,7 +52,7 @@ import { toggleWindowMaximize } from './services/windowChrome';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ScriptErrorToast } from './components/shared/ScriptErrorToast';
 import { OPEN_CONSOLE_EVENT } from './engine/scriptConsole';
-import { captureAndExportScreenPng } from './services/frameSnapshot';
+import { captureAndExportScreenPng, captureAndExportThumbnail } from './services/frameSnapshot';
 import { useParentWindowWarning } from './hooks/useParentWindowWarning';
 import './App.css';
 import './app-shell.css';
@@ -617,6 +617,18 @@ export function App() {
     });
   }, [getPlaybackTime, activeEntities, tracks, scripts, resolution, mediaAssets, projectName]);
 
+  const handleExportThumbnail = useCallback(async () => {
+    await captureAndExportThumbnail({
+      time: getPlaybackTime?.() ?? 0,
+      entities: activeEntities,
+      tracks,
+      scripts,
+      resolution,
+      mediaAssets,
+      projectName,
+    });
+  }, [getPlaybackTime, activeEntities, tracks, scripts, resolution, mediaAssets, projectName]);
+
   // Menu bar configuration — Unity-style top menus (File/Edit/View/Window).
   // See hooks/useMenuBarConfig.js for the actual menu item definitions.
   const menuBarConfig = useMenuBarConfig({
@@ -648,6 +660,7 @@ export function App() {
     setIsSettingsOpen,
     onOpenPackageManager: handleOpenPackageManager,
     onExportFrame: handleExportCurrentFrame,
+    onExportThumbnail: handleExportThumbnail,
   });
  
   // window-controls chrome is environment-dependent but cheap to compute

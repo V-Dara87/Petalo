@@ -56,6 +56,8 @@ import {
   cutClipSilence,
   setClipFade,
   setTrackDucking,
+  requestEditorFramePng,
+  writeThumbnailJpeg,
 } from '../../blahblah-core/src/index.js';
 
 // Label of the command being run, recorded with every project.json backup
@@ -182,6 +184,9 @@ Usage:
 
   blahblah render frame --time <sec> [--out <file>] [--format <png|svg>] [--source <editor|schematic|auto>] [--max-size <px, 0=full>] [--dir <path>] [--json]
   blahblah render export [--out <file.mp4>] [--quality <high|ultra>] [--dir <path>] [--json]
+
+  blahblah render thumbnail --time <sec> [--out <file.jpg>] [--dir <path>] [--json]
+      (YouTube thumbnail: the real frame, cropped to 1280x720 JPG under 2 MB; the app must be open)
 
   blahblah render audio --start <sec> --duration <sec> [--out <file.wav>] [--dir <path>] [--json]
       (renders the mix in the open editor and reports its loudness in LUFS)
@@ -442,6 +447,19 @@ Usage:
     // ─── RENDER COMMANDS ───────────────────────────────────────────────────
     if (command === 'render') {
       const { project } = await loadProject(projectDir);
+
+      if (subcommand === 'thumbnail') {
+        const time = numberOption(options, 'time', 0);
+        let out = path.resolve(options.out || path.join(projectDir, 'thumbnail.jpg'));
+        if (!/\.jpe?g$/i.test(out)) out += '.jpg';
+        const png = await requestEditorFramePng(projectDir, { time, maxSize: 0, timeoutMs: numberOption(options, 'timeout', 15000) });
+        if (!png) throw new Error('The editor did not answer. Open this project in BlahBlah and try again (a thumbnail needs the real frame).');
+        const res = await writeThumbnailJpeg(png, out);
+        printOutput({ time, ...res }, options,
+          `✓ Thumbnail at ${time}s: ${out} (1280x720, ${Math.round(res.bytes / 1024)} KB)` +
+          (res.fits ? '' : '\n⚠ Still over 2 MB: YouTube will refuse it. Simplify the image.'));
+        return;
+      }
 
       if (subcommand === 'frame') {
         const time = numberOption(options, 'time', 0);
