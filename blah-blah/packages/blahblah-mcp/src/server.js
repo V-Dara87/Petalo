@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import {
   initProject,
   loadProject,
-  updateProject,
+  updateProject as updateProjectFile,
   inspectProject,
   listTracks,
   addTrack,
@@ -49,7 +49,22 @@ import {
   clearSubtitles,
   analyzeAudioSpeechSpans,
   snapSubtitlesToAudio,
+  rippleInsert,
+  rippleClose,
+  findChildrenOutsideParent,
+  detachChildren,
+  listProjectHistory,
+  readProjectSnapshot,
+  subtitlesToSrt,
+  buildChapters,
+  markChapter,
 } from '../../blahblah-core/src/index.js';
+
+// Every edit keeps the project.json it replaced in .blahblah-history/, labelled
+// with the tool that made it (see handleToolCall).
+let currentEditLabel = 'mcp edit';
+const updateProject = (dir, mutator, options = {}) =>
+  updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
 
 const SERVER_VERSION = '0.2.0';
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -355,6 +370,10 @@ export const TOOLS = [
           type: 'number',
           description: 'Wait timeout in ms for open editor. Default 500.',
         },
+        maxSize: {
+          type: 'number',
+          description: 'Editor frames only: long side in px. Default 1280; 0 = the project resolution (e.g. for thumbnails); max 4096.',
+        },
       },
       required: ['dir', 'time'],
     },
@@ -378,14 +397,14 @@ export const TOOLS = [
   {
     name: 'blahblah_live_control',
     description:
-      'Queues a command (seek, reload, select, play, pause) for a running BlahBlah editor. The result says whether an editor actually received it ("delivered") or whether it is only queued; set waitMs to wait for the editor to answer.',
+      'Queues a command (seek, reload, select, play, pause, reload_project) for a running BlahBlah editor. The result says whether an editor actually received it ("delivered") or whether it is only queued; set waitMs to wait for the editor to answer.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
         dir: DIR,
-        command: { type: 'string', enum: ['seek', 'reload', 'select', 'play', 'pause'] },
-        arg: { description: 'seek: time in seconds. select: entity id or name.' },
+        command: { type: 'string', enum: ['seek', 'reload', 'select', 'play', 'pause', 'reload_project'] },
+        arg: { description: 'seek: time in seconds. select: entity id or name. reload_project: none (makes the editor load project.json now, as one undoable step).' },
         waitMs: { type: 'number', description: 'Wait up to this many ms (max 30000) for the editor to answer. Default 0.' },
       },
       required: ['dir', 'command'],
@@ -513,6 +532,124 @@ export const TOOLS = [
       required: ['dir', 'entityId', 'file'],
     },
   },
+  {
+    name: 'blahblah_render_audio',
+    description:
+      'Renders the timeline mix from `start` for `duration` seconds in the open editor (the same Rust render the export uses, without track Inserts) and measures it: integrated loudness (LUFS), true peak and loudness range. Use it to check levels you cannot hear; YouTube plays at about -14 LUFS. Needs the project open in BlahBlah.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        start: { type: 'number', description: 'Start time in seconds' },
+        duration: { type: 'number', description: 'Length in seconds (max 900)' },
+      },
+      required: ['dir', 'start', 'duration'],
+    },
+  },
+  {
+    name: 'blahblah_timeline_ripple_insert',
+    description:
+      'Opens a gap of `amount` seconds at `at`: every clip starting at or after `at` moves right (children move with their parent). Clips running across `at` are not moved or split; they are listed as `straddling`.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        at: { type: 'number' },
+        amount: { type: 'number' },
+        trackIds: { type: 'array', items: { type: 'string' }, description: 'Only these tracks (default: all)' },
+      },
+      required: ['dir', 'at', 'amount'],
+    },
+  },
+  {
+    name: 'blahblah_timeline_ripple_close',
+    description:
+      'Removes the stretch [start, end) and pulls later clips left by (end - start). Refuses (listing them) when clips are inside the stretch, unless removeInside is true, which deletes clips lying entirely inside it.',
+    annotations: DESTRUCTIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        start: { type: 'number' },
+        end: { type: 'number' },
+        trackIds: { type: 'array', items: { type: 'string' } },
+        removeInside: { type: 'boolean' },
+      },
+      required: ['dir', 'start', 'end'],
+    },
+  },
+  {
+    name: 'blahblah_timeline_check',
+    description:
+      'Finds child clips that are outside their parent clip (they are silent / invisible outside the parent). With fix: true, detaches the ones entirely outside so they play on their own.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, fix: { type: 'boolean' } },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_export',
+    description:
+      'Returns the project subtitles as SubRip (.srt) text on the project timeline (ready to upload to YouTube or translate). Optionally writes it to outFile inside the project folder.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        entityId: { type: 'string', description: 'One subtitle clip (default: all)' },
+        outFile: { type: 'string', description: 'Optional .srt path inside the project folder' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_chapters',
+    description:
+      'Builds YouTube chapter lines ("0:00 Intro") from clips marked as chapters (blahblah_chapter_mark) and/or the clips of the given scripts (e.g. a section title card), titled by their title/text prop. Follows YouTube rules (start at 0:00, >= 10 s each) and returns warnings.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        fromScripts: { type: 'array', items: { type: 'string' } },
+        ids: { type: 'array', items: { type: 'string' } },
+        intro: { type: 'string', description: 'Title for 0:00 when no chapter starts there (default "Intro")' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_chapter_mark',
+    description: 'Marks a clip as the start of a chapter with a title (empty title unmarks).',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, clip: { type: 'string', description: 'Clip id or name' }, title: { type: 'string' } },
+      required: ['dir', 'clip', 'title'],
+    },
+  },
+  {
+    name: 'blahblah_history_list',
+    description:
+      'Lists the project.json backups kept before every CLI/MCP edit (.blahblah-history/), newest first, with the edit that replaced each.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_history_restore',
+    description:
+      'Restores project.json from a history snapshot (file name from blahblah_history_list). The version it replaces is kept in history too. The open editor loads it as one undoable step.',
+    annotations: DESTRUCTIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, file: { type: 'string' } },
+      required: ['dir', 'file'],
+    },
+  },
 ];
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -582,7 +719,93 @@ export async function handleToolCall(name, args = {}) {
     throw new Error('Tool arguments must be an object.');
   }
 
+  currentEditLabel = name.replace(/^blahblah_/, '');
   switch (name) {
+    case 'blahblah_render_audio': {
+      const dir = requireDir(args);
+      const start = numberOr(args.start, 0, 'start');
+      const duration = numberOr(args.duration, NaN, 'duration');
+      const payload = validateBridgeCommand({ type: 'render_audio', arg: { start, duration } });
+      const sent = await sendFileCommand(dir, payload);
+      const result = await waitForResult(dir, sent.id, { timeoutMs: Math.max(20000, duration * 2000), intervalMs: 50 });
+      if (!result) throw new Error('The editor did not answer. Open this project in BlahBlah and try again.');
+      if (!result.ok) throw new Error(result.error || 'The editor could not render the audio.');
+      return {
+        file: path.join(dir, '.aibridge', 'outbox', `${sent.id}.wav`),
+        start,
+        duration,
+        loudness: result.loudness,
+        fx: result.fx,
+        note: 'YouTube plays at about -14 LUFS; keep the true peak at or below -1 dBFS.',
+      };
+    }
+    case 'blahblah_timeline_ripple_insert': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        rippleInsert(project, { at: args.at, amount: args.amount, trackIds: args.trackIds || null })
+      );
+    }
+    case 'blahblah_timeline_ripple_close': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        rippleClose(project, {
+          start: args.start,
+          end: args.end,
+          trackIds: args.trackIds || null,
+          removeInside: args.removeInside === true,
+        })
+      );
+    }
+    case 'blahblah_timeline_check': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const problems = findChildrenOutsideParent(project);
+      if (args.fix === true && problems.length > 0) {
+        const res = await updateProject(dir, (p) =>
+          detachChildren(p, problems.filter((x) => x.problem !== 'partly-outside').map((x) => x.id))
+        );
+        return { problems, ...res };
+      }
+      return { problems };
+    }
+    case 'blahblah_subtitle_export': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const srt = subtitlesToSrt(project, { entityId: args.entityId });
+      let srtFile = null;
+      if (args.outFile) {
+        srtFile = resolveOutFile(dir, args.outFile, ['.srt']);
+        await atomicWriteFile(srtFile, srt);
+      }
+      return { srt, srtFile };
+    }
+    case 'blahblah_chapters': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      return buildChapters(project, {
+        fromScripts: Array.isArray(args.fromScripts) ? args.fromScripts : [],
+        ids: Array.isArray(args.ids) ? args.ids : [],
+        intro: typeof args.intro === 'string' && args.intro ? args.intro : 'Intro',
+      });
+    }
+    case 'blahblah_chapter_mark': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) => markChapter(project, args.clip, args.title));
+    }
+    case 'blahblah_history_list': {
+      const dir = requireDir(args);
+      return await listProjectHistory(dir);
+    }
+    case 'blahblah_history_restore': {
+      const dir = requireDir(args);
+      const snapshot = JSON.parse(await readProjectSnapshot(dir, args.file));
+      currentEditLabel = `restore ${args.file}`;
+      await updateProject(dir, (project) => {
+        for (const key of Object.keys(project)) delete project[key];
+        Object.assign(project, snapshot);
+      });
+      return { restored: args.file };
+    }
     case 'blahblah_project_init': {
       const dir = requireDir(args);
       return await initProject({
@@ -787,7 +1010,7 @@ export async function handleToolCall(name, args = {}) {
         try {
           const payload = validateBridgeCommand({
             type: 'render_frame',
-            arg: { time, format: 'png' },
+            arg: { time, format: 'png', ...(args.maxSize !== undefined ? { maxSize: args.maxSize } : {}) },
           });
           const sent = await sendFileCommand(dir, payload);
           const port = Number(process.env.BLAHBLAH_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
@@ -799,7 +1022,7 @@ export async function handleToolCall(name, args = {}) {
             if (!pngBase64) {
               const pngPath = path.resolve(dir, '.aibridge', 'outbox', `${sent.id}.png`);
               try {
-                const buf = await fs.promises.readFile(pngPath);
+                const buf = await fs.readFile(pngPath);
                 pngBase64 = buf.toString('base64');
               } catch {
                 // unreadable

@@ -10,7 +10,18 @@ export const DEFAULT_ALLOWED_ORIGINS = [
   'http://tauri.localhost',
   'http://localhost:5173',
 ];
-export const BRIDGE_COMMANDS = ['seek', 'reload', 'select', 'play', 'pause', 'render_frame'];
+export const BRIDGE_COMMANDS = [
+  'seek',
+  'reload',
+  'select',
+  'play',
+  'pause',
+  'render_frame',
+  'reload_project',
+  'render_audio',
+];
+const MAX_FRAME_SIDE = 4096;
+const MAX_AUDIO_SECONDS = 15 * 60;
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_PENDING_FILES = 100;
@@ -56,7 +67,28 @@ export function validateBridgeCommand(command) {
     if (format !== 'png') {
       throw new Error('"render_frame" currently only supports format "png".');
     }
-    return { type, arg: { time: t, format } };
+    // maxSize: long side in px (default 1280, 0 = the project's resolution).
+    const rawSize = arg && typeof arg === 'object' ? arg.maxSize : command.maxSize;
+    if (rawSize === undefined || rawSize === null || rawSize === '') {
+      return { type, arg: { time: t, format } };
+    }
+    const maxSize = Number(rawSize);
+    if (!Number.isFinite(maxSize) || maxSize < 0 || maxSize > MAX_FRAME_SIDE) {
+      throw new Error(`"render_frame" maxSize must be 0 (project size) or up to ${MAX_FRAME_SIDE}.`);
+    }
+    return { type, arg: { time: t, format, maxSize: Math.round(maxSize) } };
+  }
+  if (type === 'render_audio') {
+    const src = arg && typeof arg === 'object' && !Array.isArray(arg) ? arg : command;
+    const start = Number(src.start);
+    const duration = Number(src.duration);
+    if (!Number.isFinite(start) || start < 0) {
+      throw new Error('"render_audio" needs a start time in seconds (a number >= 0).');
+    }
+    if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_AUDIO_SECONDS) {
+      throw new Error(`"render_audio" needs a duration above 0 and up to ${MAX_AUDIO_SECONDS} seconds.`);
+    }
+    return { type, arg: { start, duration } };
   }
   return { type };
 }

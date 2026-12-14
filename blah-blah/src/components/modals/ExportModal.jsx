@@ -336,7 +336,8 @@ export function ExportModal({
  
     // Fonts or images may have changed since the last export.
     clearExportDomCaches();
-    const canvasContainers = createCanvasContainerPool();
+    // Own script instances: never borrow the live preview's (see the pool).
+    const canvasContainers = createCanvasContainerPool({ namespace: 'export' });
     const videoFrameProvider = createVideoFrameProvider({ sequential: true });
     const profile = createExportProfile({
       engine: isFfmpegEngine ? `ffmpeg:${ffmpegFormat}:${ffmpegQuality}` : 'webcodecs',

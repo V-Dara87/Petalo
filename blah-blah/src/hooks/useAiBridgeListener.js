@@ -16,6 +16,7 @@ import {
   validateBridgeCommandShape,
   MAX_BRIDGE_COMMAND_BYTES,
   MAX_BRIDGE_TIME_SECONDS,
+  resolveFrameMaxSide,
 } from '../utils/aiBridgeCore';
 import { createLogger } from '../utils/logger.js';
 
@@ -28,12 +29,14 @@ import {
   writeBridgeResult,
   writeBridgeFramePng,
   renderEditorFrame,
+  renderBridgeAudio,
 } from '../services/aiBridgeService';
 
 export function useAiBridgeListener({
   projectFolderHandle,
   playbackStoreRef,
   setSelectedEntityId,
+  reloadProjectFromDisk = null,
   entities = [],
   tracks = [],
   scripts = [],
@@ -44,6 +47,13 @@ export function useAiBridgeListener({
   useEffect(() => {
     latestStateRef.current = { entities, tracks, scripts, resolution, mediaAssets };
   }, [entities, tracks, scripts, resolution, mediaAssets]);
+
+  const reloadRef = useRef(reloadProjectFromDisk);
+  const folderHandleRef = useRef(projectFolderHandle);
+  useEffect(() => {
+    reloadRef.current = reloadProjectFromDisk;
+    folderHandleRef.current = projectFolderHandle;
+  }, [reloadProjectFromDisk, projectFolderHandle]);
 
   const tokenRef = useRef(null);
   const isProcessingRef = useRef(false);
@@ -225,9 +235,48 @@ export function useAiBridgeListener({
               break;
             }
 
+            case 'reload_project': {
+              // The agent just rewrote project.json: take it in now (as one
+              // undoable edit) instead of waiting for the file watcher.
+              const loaded = reloadRef.current
+                ? await reloadRef.current(folderHandleRef.current)
+                : false;
+              await writeBridgeResult(projectDir, cmd.id, {
+                ok: Boolean(loaded),
+                command: 'reload_project',
+                ...(loaded ? { undo: 'Ctrl+Z in the editor restores the previous state.' } : {
+                  error: 'The editor could not reload project.json.',
+                }),
+              });
+              break;
+            }
+
+            case 'render_audio': {
+              const start = Math.min(Number(cmd.arg.start), MAX_BRIDGE_TIME_SECONDS);
+              const duration = Number(cmd.arg.duration);
+              const audio = await renderBridgeAudio({
+                projectDir,
+                id: cmd.id,
+                start,
+                duration,
+                entities: latestStateRef.current.entities,
+                tracks: latestStateRef.current.tracks,
+                mediaAssets: latestStateRef.current.mediaAssets,
+              });
+              await writeBridgeResult(projectDir, cmd.id, {
+                ok: true,
+                command: 'render_audio',
+                start,
+                duration,
+                ...audio,
+              });
+              break;
+            }
+
             case 'render_frame': {
               const rawTime = cmd.arg && typeof cmd.arg === 'object' ? cmd.arg.time : cmd.arg;
               const targetTime = Math.min(Number(rawTime ?? 0), MAX_BRIDGE_TIME_SECONDS);
+              const maxLongSide = resolveFrameMaxSide(cmd.arg);
 
               // Seek preview playhead for synchronized visual feedback
               try {
@@ -241,6 +290,7 @@ export function useAiBridgeListener({
                 scripts: latestStateRef.current.scripts,
                 resolution: latestStateRef.current.resolution,
                 mediaAssets: latestStateRef.current.mediaAssets,
+                maxLongSide,
               });
 
               await writeBridgeFramePng(projectDir, cmd.id, renderRes.pngBase64);
@@ -252,7 +302,11 @@ export function useAiBridgeListener({
                 file: `outbox/${cmd.id}.png`,
                 width: renderRes.width,
                 height: renderRes.height,
-                pngBase64: renderRes.pngBase64,
+                // Inline only for the small default frame: a full-size PNG
+                // would bloat the result JSON; read `file` instead.
+                ...(renderRes.width <= 1280 && renderRes.height <= 1280
+                  ? { pngBase64: renderRes.pngBase64 }
+                  : {}),
                 time: targetTime,
               });
               break;

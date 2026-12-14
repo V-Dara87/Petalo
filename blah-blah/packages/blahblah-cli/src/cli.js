@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import {
   initProject,
   loadProject,
-  updateProject,
+  updateProject as updateProjectFile,
   inspectProject,
   listTracks,
   addTrack,
@@ -43,7 +43,54 @@ import {
   clearSubtitles,
   analyzeAudioSpeechSpans,
   snapSubtitlesToAudio,
+  rippleInsert,
+  rippleClose,
+  findChildrenOutsideParent,
+  detachChildren,
+  listProjectHistory,
+  readProjectSnapshot,
+  subtitlesToSrt,
+  buildChapters,
+  markChapter,
 } from '../../blahblah-core/src/index.js';
+
+// Label of the command being run, recorded with every project.json backup
+// (.blahblah-history/) so `blahblah history list` says what each edit was.
+let currentEditLabel = 'cli edit';
+const updateProject = (dir, mutator, options = {}) =>
+  updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
+
+function listOption(options, key) {
+  const v = options[key];
+  if (v === undefined || v === true) return [];
+  return String(v).split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+/** A bridge arg from the command line: JSON when it looks like JSON. */
+function parseBridgeArg(raw) {
+  if (typeof raw !== 'string') return raw;
+  const t = raw.trim();
+  if (t.startsWith('{') || t.startsWith('[')) {
+    try {
+      return JSON.parse(t);
+    } catch (err) {
+      throw new Error(`--arg looks like JSON but does not parse: ${err.message}`);
+    }
+  }
+  return raw;
+}
+
+/** Send a command to the open editor and wait for its answer. */
+async function askEditor(projectDir, command, { timeoutMs = 10000 } = {}) {
+  const payload = validateBridgeCommand(command);
+  const sent = await sendFileCommand(projectDir, payload);
+  const result = await waitForResult(projectDir, sent.id, { timeoutMs, intervalMs: 50 });
+  if (!result) {
+    throw new Error('The editor did not answer. Open this project in BlahBlah and try again.');
+  }
+  if (!result.ok) throw new Error(result.error || 'The editor reported an error.');
+  return { id: sent.id, result };
+}
 
 function parseArgs(args) {
   const options = {};
@@ -96,6 +143,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   const command = positional[0];
   const subcommand = positional[1];
   const projectDir = path.resolve(options.dir || process.cwd());
+  currentEditLabel = [command, subcommand].filter(Boolean).join(' ') || 'cli edit';
 
   if (!command || command === 'help' || options.help) {
     console.log(`
@@ -128,11 +176,30 @@ Usage:
   blahblah script list [--dir <path>] [--json]
   blahblah script check <file> [--json]
 
-  blahblah render frame --time <sec> [--out <file>] [--format <png|svg>] [--source <editor|schematic|auto>] [--dir <path>] [--json]
+  blahblah render frame --time <sec> [--out <file>] [--format <png|svg>] [--source <editor|schematic|auto>] [--max-size <px, 0=full>] [--dir <path>] [--json]
   blahblah render export [--out <file.mp4>] [--quality <high|ultra>] [--dir <path>] [--json]
 
-  blahblah bridge send --cmd <seek|reload|select> [--arg <val>] [--dir <path>]
+  blahblah render audio --start <sec> --duration <sec> [--out <file.wav>] [--dir <path>] [--json]
+      (renders the mix in the open editor and reports its loudness in LUFS)
+
+  blahblah timeline ripple-insert --at <sec> --amount <sec> [--tracks <id,id>] [--dir <path>] [--json]
+  blahblah timeline ripple-close --start <sec> --end <sec> [--tracks <id,id>] [--remove-inside] [--dir <path>] [--json]
+  blahblah timeline check [--fix] [--dir <path>] [--json]
+      (children outside their parent clip are silent/invisible there; --fix detaches them)
+
+  blahblah subtitle export [--id <entityId>] [--out <file.srt>] [--dir <path>]
+  blahblah chapters [--from <scriptName,...>] [--ids <id,...>] [--intro <title>] [--dir <path>] [--json]
+  blahblah chapters mark --id <clip> --title <text>   (empty --title unmarks)
+
+  blahblah history list [--dir <path>] [--json]
+  blahblah history restore <snapshot-file> [--dir <path>]
+      (every CLI/MCP edit keeps the project.json it replaced in .blahblah-history/)
+
+  blahblah bridge send --cmd <seek|reload|select|render_frame|reload_project|render_audio> [--arg <val|json>] [--dir <path>]
   blahblah bridge start [--port <9876>]
+
+  After editing project.json from the CLI, the open editor loads it on its own
+  (as one Ctrl+Z-able step); 'bridge send --cmd reload_project' forces it now.
 `);
     return;
   }
@@ -377,9 +444,10 @@ Usage:
         if (format === 'png' && source !== 'schematic') {
           // Attempt to query the running editor via AI bridge for an actual composited screen frame
           try {
+            const maxSize = options['max-size'] !== undefined ? numberOption(options, 'max-size') : undefined;
             const payload = validateBridgeCommand({
               type: 'render_frame',
-              arg: { time, format: 'png' },
+              arg: { time, format: 'png', ...(maxSize !== undefined ? { maxSize } : {}) },
             });
             const sent = await sendFileCommand(projectDir, payload);
             const port = Number(process.env.BLAHBLAH_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
@@ -452,6 +520,27 @@ Usage:
         }
         return;
       }
+      if (subcommand === 'audio') {
+        const start = numberOption(options, 'start', 0);
+        const duration = numberOption(options, 'duration');
+        const timeoutMs = Math.max(20000, duration * 2000);
+        const { id, result } = await askEditor(projectDir, { type: 'render_audio', arg: { start, duration } }, { timeoutMs });
+        const rendered = path.resolve(projectDir, '.aibridge', 'outbox', `${id}.wav`);
+        let file = rendered;
+        if (options.out && options.out !== true) {
+          file = path.resolve(options.out);
+          await fs.copyFile(rendered, file);
+        }
+        const l = result.loudness || {};
+        printOutput(
+          { file, start, duration, loudness: result.loudness, fx: result.fx },
+          options,
+          `✓ Rendered ${start}–${start + duration}s to ${file}\n` +
+            `  Integrated ${l.integratedLufs ?? '?'} LUFS, true peak ${l.truePeakDb ?? '?'} dBFS, range ${l.loudnessRangeLu ?? '?'} LU` +
+            `\n  (${result.fx}; YouTube plays at about -14 LUFS)`
+        );
+        return;
+      }
       if (subcommand === 'export') {
         const exportRes = await exportWithFfmpeg({
           projectDir,
@@ -469,11 +558,113 @@ Usage:
       throw new Error(`Unknown render subcommand: "${subcommand}"`);
     }
 
+    // ─── TIMELINE COMMANDS ─────────────────────────────────────────────────
+    if (command === 'timeline') {
+      if (subcommand === 'ripple-insert') {
+        const at = numberOption(options, 'at');
+        const amount = numberOption(options, 'amount');
+        const res = await updateProject(projectDir, (project) =>
+          rippleInsert(project, { at, amount, trackIds: listOption(options, 'tracks') })
+        );
+        let msg = `✓ Opened ${amount}s at ${at}s: moved ${res.moved} clip(s).`;
+        if (res.straddling.length > 0) {
+          msg += `\n⚠ Running across ${at}s (not moved, not split):\n  - ` +
+            res.straddling.map((c) => `${c.name || c.id} (${c.startTime}–${c.endTime}s)`).join('\n  - ');
+        }
+        printOutput(res, options, msg);
+        return;
+      }
+      if (subcommand === 'ripple-close') {
+        const start = numberOption(options, 'start');
+        const end = numberOption(options, 'end');
+        const res = await updateProject(projectDir, (project) =>
+          rippleClose(project, {
+            start,
+            end,
+            trackIds: listOption(options, 'tracks'),
+            removeInside: options['remove-inside'] === true,
+          })
+        );
+        printOutput(res, options, `✓ Closed ${start}–${end}s: moved ${res.moved} clip(s), removed ${res.removed.length}.`);
+        return;
+      }
+      if (subcommand === 'check') {
+        const { project } = await loadProject(projectDir);
+        const problems = findChildrenOutsideParent(project);
+        if (problems.length > 0 && options.fix === true) {
+          const res = await updateProject(projectDir, (p) =>
+            detachChildren(p, problems.filter((x) => x.problem !== 'partly-outside').map((x) => x.id))
+          );
+          printOutput({ problems, ...res }, options,
+            `✓ Detached ${res.detached} clip(s) that were entirely outside their parent (they now play on their own).`);
+          return;
+        }
+        const msg = problems.length === 0
+          ? '✓ Every child clip is inside its parent.'
+          : `⚠ ${problems.length} child clip(s) outside their parent (silent/invisible there):\n  - ` +
+            problems.map((x) => `${x.name || x.id}: ${x.problem}${x.parentName ? ` of "${x.parentName}"` : ''}`).join('\n  - ') +
+            '\nRun with --fix to detach the ones entirely outside.';
+        printOutput(problems, options, msg);
+        if (problems.length > 0) process.exitCode = 1;
+        return;
+      }
+      throw new Error(`Unknown timeline subcommand: "${subcommand}"`);
+    }
+
+    // ─── CHAPTERS ──────────────────────────────────────────────────────────
+    if (command === 'chapters') {
+      if (subcommand === 'mark') {
+        const id = options.id || positional[2];
+        const title = options.title === true ? '' : (options.title ?? '');
+        const res = await updateProject(projectDir, (project) => markChapter(project, id, title));
+        printOutput(res, options, res.chapter ? `✓ "${res.name}" starts chapter "${res.chapter}"` : `✓ "${res.name}" is no longer a chapter start`);
+        return;
+      }
+      const { project } = await loadProject(projectDir);
+      const res = buildChapters(project, {
+        fromScripts: listOption(options, 'from'),
+        ids: listOption(options, 'ids'),
+        intro: typeof options.intro === 'string' ? options.intro : 'Intro',
+      });
+      if (options.json) {
+        printOutput(res, options);
+      } else {
+        console.log(res.text);
+        for (const w of res.warnings) console.error(`⚠ ${w}`);
+      }
+      return;
+    }
+
+    // ─── HISTORY ───────────────────────────────────────────────────────────
+    if (command === 'history') {
+      if (subcommand === 'list') {
+        const list = await listProjectHistory(projectDir);
+        if (options.json) printOutput(list, options);
+        else if (list.length === 0) console.log('No history yet (it starts with the next CLI/MCP edit).');
+        else console.log(list.map((h) => `${h.at}  ${h.label.padEnd(24)}  ${h.file}`).join('\n'));
+        return;
+      }
+      if (subcommand === 'restore') {
+        const file = positional[2] || options.file;
+        if (!file || file === true) throw new Error('Give the snapshot file: blahblah history restore <file> (see history list).');
+        const text = await readProjectSnapshot(projectDir, file);
+        const snapshot = JSON.parse(text);
+        currentEditLabel = `restore ${file}`;
+        await updateProject(projectDir, (project) => {
+          for (const key of Object.keys(project)) delete project[key];
+          Object.assign(project, snapshot);
+        });
+        printOutput({ restored: file }, options, `✓ Restored ${file} (the version it replaced is in history too).`);
+        return;
+      }
+      throw new Error(`Unknown history subcommand: "${subcommand}"`);
+    }
+
     // ─── BRIDGE COMMANDS ───────────────────────────────────────────────────
     if (command === 'bridge') {
       if (subcommand === 'send') {
         const cmdType = options.cmd || positional[2];
-        const arg = options.arg !== undefined ? options.arg : positional[3];
+        const arg = parseBridgeArg(options.arg !== undefined ? options.arg : positional[3]);
         const payload = validateBridgeCommand({ type: cmdType, arg });
 
         // Write file IPC
@@ -513,6 +704,18 @@ Usage:
 
     // ─── SUBTITLE COMMANDS ─────────────────────────────────────────────────
     if (command === 'subtitle') {
+      if (subcommand === 'export') {
+        const { project } = await loadProject(projectDir);
+        const srt = subtitlesToSrt(project, { entityId: options.id });
+        if (options.out && options.out !== true) {
+          const outPath = path.resolve(options.out);
+          await atomicWriteFile(outPath, srt);
+          console.log(`✓ Wrote ${srt ? srt.split('\n\n').length : 0} subtitle cue(s) to ${outPath}`);
+        } else {
+          process.stdout.write(srt);
+        }
+        return;
+      }
       if (subcommand === 'list') {
         const entityId = options.id || positional[2];
         const { project } = await loadProject(projectDir);

@@ -7,3 +7,6 @@ export * from './scripts.js';
 export * from './render.js';
 export * from './bridge.js';
 export * from './subtitles.js';
+export * from './history.js';
+export * from './timeline.js';
+export * from './chapters.js';

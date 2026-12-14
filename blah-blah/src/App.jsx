@@ -291,6 +291,7 @@ export function App() {
     handleApplyProjectJson,
     handleProjectCreated,
     handleOpenProjectFolder, handleOpenRecentProject,
+    reloadProjectFromDisk,
   } = useProjectStore({
     projectFolderHandle,
     setProjectFolderHandle,
@@ -586,6 +587,7 @@ export function App() {
     projectFolderHandle,
     playbackStoreRef,
     setSelectedEntityId,
+    reloadProjectFromDisk,
     entities: activeEntities,
     tracks,
     scripts,

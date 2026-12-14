@@ -675,3 +675,70 @@ export function clearSubtitles(project, { entityId } = {}) {
   comp.phrases = [];
   return { entityId: entity.id, removed };
 }
+// ─── SRT / chapter export ────────────────────────────────────────────────
+
+/** 3725.5 -> "01:02:05,500" */
+export function formatSrtTimestamp(seconds) {
+  const ms = Math.max(0, Math.round(Number(seconds) * 1000));
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
+}
+
+const CJK = /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\u1780-\u17ff]/;
+
+function joinAccumulated(a, b) {
+  if (!a) return b;
+  // Japanese / Chinese / Khmer run on without spaces.
+  return CJK.test(a.slice(-1)) || CJK.test(b[0]) ? a + b : `${a} ${b}`;
+}
+
+/**
+ * The cues a viewer actually sees, on the project timeline: phrase times
+ * made absolute (clip start + phrase time), cut to the clip's length, and
+ * "add"-mode phrases shown together with the phrases they accumulate onto
+ * (the same rule the editor's subtitle renderer uses).
+ *
+ * `entityId` picks one subtitle clip; without it every subtitle clip is
+ * included, in time order.
+ */
+export function collectSubtitleCues(project, { entityId } = {}) {
+  const entities = (project.entities || []).filter((e) =>
+    (e.components || []).some((c) => c?.type === 'SubtitleTrack'),
+  );
+  const chosen = entityId ? [findEntity(project, entityId)].filter(Boolean) : entities;
+  if (entityId && chosen.length === 0) throw new Error(`Entity "${entityId}" not found.`);
+
+  const cues = [];
+  for (const entity of chosen) {
+    const comp = (entity.components || []).find((c) => c?.type === 'SubtitleTrack');
+    if (!comp) continue;
+    const clipStart = Number(entity.startTime) || 0;
+    const clipLen = Number(entity.duration) || Infinity;
+    const phrases = [...(comp.phrases || [])].sort((a, b) => a.startTime - b.startTime);
+    let accumulated = '';
+    for (const ph of phrases) {
+      const text = String(ph.text || '').trim();
+      if (!text) continue;
+      accumulated = ph.mode === 'add' || comp.displayMode === 'add' ? joinAccumulated(accumulated, text) : text;
+      if (ph.startTime >= clipLen) continue;
+      cues.push({
+        start: clipStart + ph.startTime,
+        end: clipStart + Math.min(ph.endTime, clipLen),
+        text: accumulated,
+      });
+    }
+  }
+  cues.sort((a, b) => a.start - b.start);
+  // A cue never runs into the next one (players stack overlapping cues).
+  for (let i = 0; i < cues.length - 1; i++) {
+    if (cues[i].end > cues[i + 1].start) cues[i].end = Math.max(cues[i].start + 0.01, cues[i + 1].start - 0.001);
+  }
+  return cues;
+}
+
+/** SubRip text of the project's subtitles (see collectSubtitleCues). */
+export function subtitlesToSrt(project, options = {}) {
+  return collectSubtitleCues(project, options)
+    .map((c, i) => `${i + 1}\n${formatSrtTimestamp(c.start)} --> ${formatSrtTimestamp(c.end)}\n${c.text}\n`)
+    .join('\n');
+}
