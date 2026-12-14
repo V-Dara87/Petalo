@@ -68,3 +68,48 @@ export function bucketsForCard(width, height) {
   const rung = 2 ** Math.ceil(Math.log2(Math.max(MIN_WAVEFORM_BUCKETS, raw)));
   return Math.min(MAX_WAVEFORM_BUCKETS, rung);
 }
+/** Buckets in one tile of a windowed (deep-zoom) waveform request. */
+export const WAVEFORM_TILE_BUCKETS = 4096;
+
+/**
+ * Which part of a clip's audio to request for its waveform box.
+ *
+ * A box narrow enough for bucketsForCard's ceiling gets its whole span, as
+ * before. A wider one (a long clip zoomed in) would be stretched from at
+ * most MAX_WAVEFORM_BUCKETS buckets and turn blocky, so instead only the
+ * tiles under the viewport are requested, at full detail.
+ *
+ * Tiles are laid out on a power-of-two "virtual width" of the box, so a
+ * whole 2x range of zoom shares the same tiles (and cache keys), just as
+ * bucketsForCard's rungs do; scrolling reuses a tile until it leaves view.
+ *
+ * @returns {{ startSec:number, endSec:number, numPeaks:number, frac0:number, frac1:number }|null}
+ *   frac0..frac1: the requested part as fractions of the box width. Null
+ *   when the box is off screen (nothing to request).
+ */
+export function waveformWindowFor({ x, width, height, startSec, endSec, viewLeft, viewWidth }) {
+  const detail = detailForHeight(height);
+  const whole = { startSec, endSec, numPeaks: bucketsForCard(width, height), frac0: 0, frac1: 1 };
+  if (!(width > 0) || !(endSec > startSec)) return whole;
+  if (width * detail <= MAX_WAVEFORM_BUCKETS) return whole;
+  if (!Number.isFinite(viewLeft) || !(viewWidth > 0)) return whole;
+
+  const vis0 = Math.max(0, viewLeft - x) / width;
+  const vis1 = Math.min(width, viewLeft + viewWidth - x) / width;
+  if (!(vis1 > vis0)) return null;
+
+  const virtualWidth = 2 ** Math.ceil(Math.log2(width * detail)); // buckets across the whole box
+  const tiles = Math.max(1, virtualWidth / WAVEFORM_TILE_BUCKETS);
+  const t0 = Math.floor(vis0 * tiles);
+  const t1 = Math.min(Math.ceil(tiles) - 1, Math.floor(vis1 * tiles - 1e-9));
+  const frac0 = t0 / tiles;
+  const frac1 = Math.min(1, (t1 + 1) / tiles);
+  const span = endSec - startSec;
+  return {
+    startSec: startSec + frac0 * span,
+    endSec: startSec + frac1 * span,
+    numPeaks: Math.max(MIN_WAVEFORM_BUCKETS, Math.round((frac1 - frac0) * virtualWidth)),
+    frac0,
+    frac1,
+  };
+}

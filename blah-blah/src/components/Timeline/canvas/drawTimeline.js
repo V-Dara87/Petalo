@@ -514,8 +514,17 @@ function drawClipCard(ctx, {
   if (waveformBox && wantsWaveform(item)) {
     const envelope = peaksFor ? peaksFor(item) : null;
     if (envelope) {
+      // A deep-zoom tile (frac0..frac1 of the box) is drawn over its part only.
+      const tiled = Number.isFinite(envelope.frac0) && Number.isFinite(envelope.frac1);
+      const box = tiled
+        ? {
+          ...waveformBox,
+          x: waveformBox.x + envelope.frac0 * waveformBox.width,
+          width: (envelope.frac1 - envelope.frac0) * waveformBox.width,
+        }
+        : waveformBox;
       drawWaveformEnvelope(ctx, {
-        ...waveformBox,
+        ...box,
         envelope,
         // The waveform colour is a theme setting (Settings -> Appearance);
         // with no DOM it falls back to the shipped violet ClipItem has always

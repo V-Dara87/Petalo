@@ -7,7 +7,7 @@ import { rippleClipIds, rippleMinDelta } from '../../../utils/rippleMove';
 import { buildTimelineScene, CLIP_ZONES, isPhraseZone, fadeComponentOf } from '../../../utils/timelineScene';
 import { getSubtitleTrack, replaceSubtitleTrack, movePhrase, resizePhrase } from '../../../utils/subtitlePhraseEdit';
 import { readTimelineTheme, drawTimelineScene, waveformRectFor, wantsWaveform, cursorForZone } from './drawTimeline';
-import { bucketsForCard } from './drawWaveform';
+import { waveformWindowFor } from '../../../utils/waveformResolution';
 import { getWaveformPeaks } from '../../../utils/audioWaveform';
 import { subscribePeaksUpdated } from '../../../services/peakCache';
 import { subscribeThemeChanges } from '../../../services/themeSettings';
@@ -362,6 +362,9 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   // back on a zoom step or a trim drag — see ensureEnvelope. Bounded like
   // envelopeRef: only clips that have drawn something ever get an entry.
   const lastEnvelopeRef = useRef(new Map());
+  // The visible content range of the last drawn frame: a deep-zoomed clip
+  // requests only the waveform tiles under it (waveformWindowFor).
+  const waveformViewRef = useRef({ scrollLeft: 0, width: 0 });
   const [stateVersion, setStateVersion] = useState(0); // bumps when async peaks land
  
   // Current hover result from scene.hitTest, or null when the pointer is off
@@ -492,7 +495,6 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     if (!wantsWaveform(item)) return null;
     const rect = waveformRectFor(item);
     if (!rect) return null;
-    const numPeaks = bucketsForCard(rect.width, rect.height);
     // Quantised so a trim drag (which changes the in/out points every frame)
     // reuses one envelope for a whole run of frames instead of issuing a slice
     // per frame. A clip shorter than the quantum keeps its exact window, so the
@@ -503,8 +505,29 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       startSec = item.audioStartSec;
       endSec = item.audioEndSec;
     }
+    // Long clips zoomed in get only the on-screen tiles, at full detail.
+    const view = waveformViewRef.current;
+    const win = waveformWindowFor({
+      x: rect.x,
+      width: rect.width,
+      height: rect.height,
+      startSec,
+      endSec,
+      viewLeft: view.scrollLeft,
+      viewWidth: view.width,
+    });
+    if (!win) return null;
     const url = item.audioUrl;
-    return { url, numPeaks, startSec, endSec, key: `${url}::${numPeaks}::${startSec}::${endSec}` };
+    const { numPeaks, frac0, frac1 } = win;
+    return {
+      url,
+      numPeaks,
+      startSec: win.startSec,
+      endSec: win.endSec,
+      frac0,
+      frac1,
+      key: `${url}::${numPeaks}::${win.startSec}::${win.endSec}`,
+    };
   }, []);
 
   /**
@@ -524,7 +547,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   const ensureEnvelope = useCallback((item) => {
     const request = waveformRequestFor(item);
     if (!request) return null;
-    const { url, numPeaks, startSec, endSec, key } = request;
+    const { url, numPeaks, startSec, endSec, key, frac0, frac1 } = request;
 
     const entry = envelopeRef.current.get(key);
     if (entry) {
@@ -550,11 +573,13 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       getWaveformPeaks(url, numPeaks, startSec, endSec)
         .then((envelope) => {
           const ready = Boolean(envelope?.mins?.length);
+          // A tile covers part of the box: say which (drawTimeline places it).
+          const placed = ready && (frac0 > 0 || frac1 < 1) ? { ...envelope, frac0, frac1 } : envelope;
           envelopeRef.current.set(key, {
             status: ready ? 'ready' : 'empty',
-            envelope: ready ? envelope : null,
+            envelope: ready ? placed : null,
           });
-          if (ready) rememberEnvelope(item.id, envelope);
+          if (ready) rememberEnvelope(item.id, placed);
         })
         .catch(() => {
           envelopeRef.current.set(key, { status: 'empty', envelope: null });
@@ -623,6 +648,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     // scene and never goes through React at all.
     const dragPreview = buildDragPreviewOverrides(currentScene, getDragPreview());
  
+    waveformViewRef.current = { scrollLeft: scrollEl.scrollLeft, width };
     drawTimelineScene(ctx, {
       scene: currentScene,
       theme: themeRef.current,
