@@ -223,7 +223,17 @@ export const TrackHeader = memo(function TrackHeader({
                 onClick={(e) => e.stopPropagation()}
               />
             ) : (
+              <>
               <span className="track-name" title={track.name}>{track.name}</span>
+              {track.ducking && track.ducking.enabled !== false && track.ducking.by?.length > 0 && (
+                <span
+                  className="track-duck-badge"
+                  title={`Auto-duck: ${track.ducking.amountDb ?? -12} dB quieter while the voice plays (set in the Mixer)`}
+                >
+                  DUCK
+                </span>
+              )}
+              </>
             )}
           </div>
  

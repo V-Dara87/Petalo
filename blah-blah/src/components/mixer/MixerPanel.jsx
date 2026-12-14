@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Volume2, VolumeX } from 'lucide-react';
 import { resolveEffectiveVolume } from '../../utils/trackAudio';
 import { DEFAULT_DUCKING } from '../../engine/audioEnvelope';
@@ -181,36 +182,95 @@ const DUCK_AMOUNTS_DB = [-6, -12, -18, -24];
  * both apply it.
  */
 function DuckControl({ track, allTracks, onUpdateTrack }) {
-  const ducking = track.ducking && track.ducking.enabled !== false ? track.ducking : null;
+  const ducking = track.ducking && track.ducking.enabled !== false && track.ducking.by?.length ? track.ducking : null;
   const by = ducking?.by?.[0] || '';
   const amountDb = Number.isFinite(Number(ducking?.amountDb)) ? Number(ducking.amountDb) : DEFAULT_DUCKING.amountDb;
   const others = (allTracks || []).filter((t) => t.id !== track.id);
+  const underName = others.find((t) => t.id === by)?.name || '?';
+  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState(null);
+  const buttonRef = useRef(null);
+  const popRef = useRef(null);
+
+  // Close on a click outside, Escape, or when the mixer scrolls away.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => {
+      if (popRef.current?.contains(e.target) || buttonRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    const onScroll = (e) => { if (!popRef.current?.contains(e.target)) setOpen(false); };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    const r = buttonRef.current?.getBoundingClientRect();
+    if (r) setAnchor({ left: r.left, top: r.bottom + 4, width: r.width });
+    setOpen((v) => !v);
+  };
+  const setUnder = (id) => onUpdateTrack(track.id, {
+    ducking: id ? { ...DEFAULT_DUCKING, ...ducking, by: [id], enabled: true } : null,
+  });
+
   return (
-    <div className="mixer-duck" title="Auto-duck: this track gets quieter while the chosen track plays (e.g. music under a voice).">
-      <select
-        className="mixer-duck-select"
-        value={by}
-        onChange={(e) => onUpdateTrack(track.id, {
-          ducking: e.target.value ? { ...DEFAULT_DUCKING, ...ducking, by: [e.target.value], enabled: true } : null,
-        })}
+    <>
+      <button
+        type="button"
+        ref={buttonRef}
+        className={`mixer-duck-btn ${ducking ? 'is-on' : ''}`}
+        title={ducking
+          ? `Auto-duck: ${amountDb} dB quieter while ${underName} plays. Click to change.`
+          : 'Auto-duck: make this track quieter while another track (e.g. the voice) plays.'}
+        onClick={toggle}
       >
-        <option value="">No duck</option>
-        {others.map((t) => (
-          <option key={t.id} value={t.id}>Duck under {t.name}</option>
-        ))}
-      </select>
-      {ducking && (
-        <select
-          className="mixer-duck-select"
-          value={String(amountDb)}
-          onChange={(e) => onUpdateTrack(track.id, { ducking: { ...ducking, amountDb: Number(e.target.value) } })}
+        {ducking ? `↓ ${underName} ${amountDb}` : 'Duck'}
+      </button>
+      {open && anchor && createPortal(
+        <div
+          ref={popRef}
+          className="mixer-duck-pop"
+          style={{ left: Math.max(8, Math.min(anchor.left, window.innerWidth - 228)), top: anchor.top }}
         >
-          {[...new Set([...DUCK_AMOUNTS_DB, amountDb])].sort((a, b) => b - a).map((db) => (
-            <option key={db} value={String(db)}>{db} dB</option>
-          ))}
-        </select>
+          <div className="mixer-duck-pop-title">Auto-duck {track.name}</div>
+          <label className="mixer-duck-pop-row">
+            <span>Quieter while</span>
+            <select value={by} onChange={(e) => setUnder(e.target.value)}>
+              <option value="">(off)</option>
+              {others.map((t) => (
+                <option key={t.id} value={t.id}>{t.name} plays</option>
+              ))}
+            </select>
+          </label>
+          {ducking && (
+            <label className="mixer-duck-pop-row">
+              <span>By</span>
+              <select
+                value={String(amountDb)}
+                onChange={(e) => onUpdateTrack(track.id, { ducking: { ...ducking, amountDb: Number(e.target.value) } })}
+              >
+                {[...new Set([...DUCK_AMOUNTS_DB, amountDb])].sort((a, b) => b - a).map((db) => (
+                  <option key={db} value={String(db)}>{db} dB</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {ducking && (
+            <button type="button" className="mixer-duck-pop-off" onClick={() => { setUnder(''); setOpen(false); }}>
+              Turn off
+            </button>
+          )}
+        </div>,
+        document.body,
       )}
-    </div>
+    </>
   );
 }
 

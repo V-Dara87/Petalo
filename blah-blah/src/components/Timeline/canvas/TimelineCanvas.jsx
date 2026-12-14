@@ -8,6 +8,7 @@ import { buildTimelineScene, CLIP_ZONES, isPhraseZone, fadeComponentOf } from '.
 import { getSubtitleTrack, replaceSubtitleTrack, movePhrase, resizePhrase } from '../../../utils/subtitlePhraseEdit';
 import { readTimelineTheme, drawTimelineScene, waveformRectFor, wantsWaveform, cursorForZone } from './drawTimeline';
 import { waveformWindowFor } from '../../../utils/waveformResolution';
+import { computeDuckingByTrack } from '../../../engine/audioRenderPlan';
 import { getWaveformPeaks } from '../../../utils/audioWaveform';
 import { subscribePeaksUpdated } from '../../../services/peakCache';
 import { subscribeThemeChanges } from '../../../services/themeSettings';
@@ -365,6 +366,9 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   // The visible content range of the last drawn frame: a deep-zoomed clip
   // requests only the waveform tiles under it (waveformWindowFor).
   const waveformViewRef = useRef({ scrollLeft: 0, width: 0 });
+  // Auto-ducking per track (audioRenderPlan.computeDuckingByTrack), rebuilt
+  // only when the clips or tracks change; drawn as a line on ducked clips.
+  const duckingCacheRef = useRef({ clips: null, tracks: null, ducking: new Map() });
   const [stateVersion, setStateVersion] = useState(0); // bumps when async peaks land
  
   // Current hover result from scene.hitTest, or null when the pointer is off
@@ -678,6 +682,14 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             }
           : null,
         silenceCuts: cuts,
+        ducking: (() => {
+          const cache = duckingCacheRef.current;
+          const { clips: allClips, tracks: allTracks } = latestRef.current;
+          if (cache.clips !== allClips || cache.tracks !== allTracks) {
+            duckingCacheRef.current = { clips: allClips, tracks: allTracks, ducking: computeDuckingByTrack(allClips || [], allTracks || []) };
+          }
+          return duckingCacheRef.current.ducking;
+        })(),
         // Which lane an in-progress drop is hovering, so drawLaneBackground can
         // paint the same blue `drag-target` highlight the DOM path gets from
         // `.track-lane-row.drag-target`.

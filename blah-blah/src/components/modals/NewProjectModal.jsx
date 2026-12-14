@@ -300,7 +300,7 @@ export function NewProjectModal({
 
           {/* Footer Actions */}
           <div className="form-field-group">
-            <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <label className="new-project-ai-guide">
               <input
                 type="checkbox"
                 checked={aiGuide}
@@ -309,11 +309,13 @@ export function NewProjectModal({
                   localStorage.setItem('blahblah.newProject.aiGuide', e.target.checked ? 'on' : 'off');
                 }}
               />
-              Add an AI guide (AGENTS.md, CLAUDE.md)
+              <span>
+                <span className="new-project-ai-guide-title">Add an AI guide (AGENTS.md, CLAUDE.md)</span>
+                <span className="new-project-ai-guide-hint">
+                  Tells an AI agent how to edit this project with the blahblah CLI, and how to undo its edits.
+                </span>
+              </span>
             </label>
-            <p className="modal-subtitle" style={{ margin: '4px 0 0' }}>
-              Tells an AI agent how to edit this project with the blahblah CLI, and how to undo its edits.
-            </p>
           </div>
 
           <div className="modal-footer">

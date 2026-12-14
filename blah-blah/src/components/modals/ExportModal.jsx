@@ -192,6 +192,22 @@ export function ExportModal({
     };
   }, [isOpen, downloadUrl]);
 
+  // Escape closes the window, like the close button (hidden while exporting,
+  // and not while the failed-Insert prompt is asking something).
+  useEffect(() => {
+    if (!isOpen || isExporting || fxDryPrompt) return undefined;
+    // Capture phase: the editor's own Escape handling (clear selection) must
+    // not swallow it while this window is on top.
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose?.();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, isExporting, fxDryPrompt, onClose]);
+
   if (!isOpen) return null;
  
   const isFfmpegEngine = engine === 'ffmpeg' && isTauri() && ffmpegAvailable;
@@ -1268,8 +1284,8 @@ export function ExportModal({
                       disabled={isExporting}
                       title="Measures the finished mix and sets it to -14 LUFS, the level YouTube plays at. The peak never goes past -1 dB."
                     >
-                      <option value="on">Normalize to -14 LUFS (YouTube)</option>
-                      <option value="off">Keep as mixed</option>
+                      <option value="on">-14 LUFS (YouTube)</option>
+                      <option value="off">Off (as mixed)</option>
                     </select>
                   </div>
 

@@ -131,7 +131,7 @@ export function fadeHandlePositions(item) {
   const inX = item.x + Math.max((Number(comp.fadeIn) || 0) * pps, trimZoneWidth(item.width) + FADE_HANDLE_HIT_PX);
   const outX = item.x + item.width - Math.max((Number(comp.fadeOut) || 0) * pps, PICKWHIP_SIZE_PX + 2 + FADE_HANDLE_HIT_PX);
   if (outX - inX < FADE_HANDLE_HIT_PX * 2) return null;
-  return { inX, outX, y: item.y + 3 };
+  return { inX, outX, y: item.y };
 }
 
 /** True for the three zones that belong to a subtitle phrase block. */
