@@ -52,6 +52,10 @@ export function NewProjectModal({
   const [parentDirHandle, setParentDirHandle] = useState(null);
   const [isCreating, setIsCreating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  // Opt-in AI guide (AGENTS.md + CLAUDE.md); the last choice is remembered.
+  const [aiGuide, setAiGuide] = useState(
+    () => localStorage.getItem('blahblah.newProject.aiGuide') === 'on'
+  );
 
   // The chosen starting point. It decides the resolution and the track layout;
   // everything below it can still be overridden (the resolution picker stays
@@ -122,7 +126,7 @@ export function NewProjectModal({
       // the caller for non-template callers) still wins when a template has
       // none, which is how the export path keeps working unchanged.
       const tracks = templateDefaults.tracks.length > 0 ? templateDefaults.tracks : defaultTracks;
-      const result = await createNewProjectFolder(parentDirHandle, cleanName, tracks, resolution);
+      const result = await createNewProjectFolder(parentDirHandle, cleanName, tracks, resolution, { aiGuide });
       setIsCreating(false);
       onProjectCreated(result);
       onClose();
@@ -295,6 +299,23 @@ export function NewProjectModal({
           </div>
 
           {/* Footer Actions */}
+          <div className="form-field-group">
+            <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={aiGuide}
+                onChange={(e) => {
+                  setAiGuide(e.target.checked);
+                  localStorage.setItem('blahblah.newProject.aiGuide', e.target.checked ? 'on' : 'off');
+                }}
+              />
+              Add an AI guide (AGENTS.md, CLAUDE.md)
+            </label>
+            <p className="modal-subtitle" style={{ margin: '4px 0 0' }}>
+              Tells an AI agent how to edit this project with the blahblah CLI, and how to undo its edits.
+            </p>
+          </div>
+
           <div className="modal-footer">
             <button type="button" className="btn-secondary" onClick={onClose}>
               Cancel

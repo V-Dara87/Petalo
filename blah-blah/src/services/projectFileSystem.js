@@ -5,6 +5,7 @@
  */
  
 import { CURRENT_SCHEMA_VERSION, DEFAULT_RESOLUTION } from '../types';
+import { buildProjectAiGuideFiles } from './projectAiGuide.js';
 import {
   computeTextHash,
   ProjectConflictError,
@@ -392,7 +393,7 @@ export async function pickProjectDirectory() {
  * Create a new dedicated project subfolder inside a chosen parent directory.
  * Sets up project.json (0 clips), scripts/ (empty), prefabs/ (empty), media/ (empty).
  */
-export async function createNewProjectFolder(parentDirHandle, projectName, defaultTracks = [], resolution = DEFAULT_RESOLUTION) {
+export async function createNewProjectFolder(parentDirHandle, projectName, defaultTracks = [], resolution = DEFAULT_RESOLUTION, { aiGuide = false } = {}) {
   if (!parentDirHandle) {
     throw new Error('Parent directory is required');
   }
@@ -454,6 +455,23 @@ export async function createNewProjectFolder(parentDirHandle, projectName, defau
     scriptIndex: [],
   };
  
+  // Opt-in: AGENTS.md + CLAUDE.md telling an AI agent how to edit this
+  // project. Never overwrites a guide already in the folder.
+  if (aiGuide) {
+    for (const file of buildProjectAiGuideFiles({ projectName: safeName, resolution: projectResolution })) {
+      try {
+        await projectDirHandle.getFileHandle(file.name);
+        continue;
+      } catch {
+        // not there yet: write it
+      }
+      const guideHandle = await projectDirHandle.getFileHandle(file.name, { create: true });
+      const guideWritable = await guideHandle.createWritable();
+      await guideWritable.write(file.text);
+      await guideWritable.close();
+    }
+  }
+
   const projectJsonStr = JSON.stringify(initialProjectJson, null, 2);
   const projectFileHandle = await projectDirHandle.getFileHandle('project.json', { create: true });
   const writable = await projectFileHandle.createWritable();
