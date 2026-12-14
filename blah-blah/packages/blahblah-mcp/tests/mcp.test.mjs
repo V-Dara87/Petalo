@@ -459,3 +459,23 @@ test('MCP - render_frame supports source "editor" and "schematic"', async () => 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('MCP - dryRun previews a removal, the session checkpoint undoes edits', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'blahblah-mcp-dry-'));
+  await handleToolCall('blahblah_project_init', { dir, name: 'Dry' });
+  const added = await handleToolCall('blahblah_track_add', { dir, name: 'Extra' });
+  const trackId = added.id ?? added.track?.id ?? JSON.parse(await fs.readFile(path.join(dir, 'project.json'), 'utf8')).tracks.at(-1).id;
+
+  const dry = await handleToolCall('blahblah_track_remove', { dir, trackId, id: trackId, dryRun: true });
+  assert.equal(dry.dryRun, true);
+  assert.match(dry.wouldChange, /REMOVED/);
+  assert.ok(TOOLS.find((t) => t.name === 'blahblah_track_remove').inputSchema.properties.dryRun);
+
+  const cps = await handleToolCall('blahblah_checkpoint_list', { dir });
+  assert.equal(cps.checkpoints[0].label, 'mcp session start');
+  const preview = await handleToolCall('blahblah_checkpoint_restore', { dir });
+  assert.equal(preview.dryRun, true);
+  await handleToolCall('blahblah_checkpoint_restore', { dir, confirm: true });
+  const project = JSON.parse(await fs.readFile(path.join(dir, 'project.json'), 'utf8'));
+  assert.ok(!project.tracks.some((t) => t.name === 'Extra'));
+});

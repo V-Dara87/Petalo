@@ -13,3 +13,8 @@ export * from './chapters.js';
 export * from './silence.js';
 export * from './audio.js';
 export * from './thumbnail.js';
+export * from './validate.js';
+export * from './change.js';
+export * from './checkpoint.js';
+export * from './media.js';
+export * from './review.js';

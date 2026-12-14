@@ -58,13 +58,54 @@ import {
   setTrackDucking,
   requestEditorFramePng,
   writeThumbnailJpeg,
+  previewProjectUpdate,
+  formatProjectChange,
+  createCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint,
+  runReview,
 } from '../../blahblah-core/src/index.js';
 
 // Label of the command being run, recorded with every project.json backup
 // (.blahblah-history/) so `blahblah history list` says what each edit was.
 let currentEditLabel = 'cli edit';
-const updateProject = (dir, mutator, options = {}) =>
-  updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
+// --dry-run (or a destructive command without --yes): the edit runs on a
+// copy, and what it would change is printed instead of saved.
+class DryRunStop extends Error {
+  constructor(preview, needsYes) {
+    super('dry run');
+    this.preview = preview;
+    this.needsYes = needsYes;
+  }
+}
+let dryRunMode = null; // null | 'dry-run' | 'needs-yes'
+const updateProject = async (dir, mutator, options = {}) => {
+  if (dryRunMode) throw new DryRunStop(await previewProjectUpdate(dir, mutator), dryRunMode === 'needs-yes');
+  return updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
+};
+
+// Edits that remove or replace work: they show what they would do and wait
+// for the same command again with --yes.
+function isDestructive(command, subcommand, options) {
+  const key = `${command} ${subcommand}`;
+  if (['entity remove', 'track remove', 'subtitle clear', 'history restore'].includes(key)) return true;
+  return key === 'timeline ripple-close' && options['remove-inside'] === true;
+}
+
+function printDryRun(stop, options) {
+  const { changes, problems } = stop.preview;
+  if (options.json) {
+    printOutput({ dryRun: true, needsYes: stop.needsYes, changes, problems }, options);
+  } else {
+    console.log(stop.needsYes
+      ? 'This edit removes or replaces work, so nothing was changed yet. It would do:'
+      : 'Dry run: nothing was changed. The edit would do:');
+    console.log(formatProjectChange(changes).replace(/^/gm, '  '));
+    if (problems.length) console.log(`⚠ It would also break project.json:\n  - ${problems.join('\n  - ')}`);
+    if (stop.needsYes) console.log('Run the same command again with --yes to apply it.');
+  }
+  process.exitCode = stop.needsYes ? 2 : 0;
+}
 
 function listOption(options, key) {
   const v = options[key];
@@ -150,6 +191,8 @@ export async function runCli(argv = process.argv.slice(2)) {
   const subcommand = positional[1];
   const projectDir = path.resolve(options.dir || process.cwd());
   currentEditLabel = [command, subcommand].filter(Boolean).join(' ') || 'cli edit';
+  dryRunMode = options['dry-run'] === true ? 'dry-run'
+    : (options.yes !== true && isDestructive(command, subcommand, options) ? 'needs-yes' : null);
 
   if (!command || command === 'help' || options.help) {
     console.log(`
@@ -211,6 +254,20 @@ Usage:
   blahblah history list [--dir <path>] [--json]
   blahblah history restore <snapshot-file> [--dir <path>]
       (every CLI/MCP edit keeps the project.json it replaced in .blahblah-history/)
+
+  blahblah checkpoint create [--label <text>] [--dir <path>]
+  blahblah checkpoint list [--dir <path>] [--json]
+  blahblah checkpoint restore [<name>|latest] [--yes] [--dir <path>]
+      (take one before an AI editing session; restore undoes the whole session, scripts included)
+
+  blahblah review [--video <exported.mp4>] [--reference <file>] [--every <sec>] [--target-lufs <-14>]
+                  [--long-pause <1.5>] [--subtitle-max-chars <28>] [--dir <path>] [--json]
+      (Quality Check: loudness, long pauses, black frames, subtitles, clip structure,
+       plus a contact sheet of frames; writes .blahblah-review/<time>/REPORT.md)
+
+  Every edit takes --dry-run (show what would change, save nothing). Edits that remove or
+  replace work (entity remove, track remove, subtitle clear, history restore,
+  ripple-close --remove-inside) only show what they would do until run again with --yes.
 
   blahblah bridge send --cmd <seek|reload|select|render_frame|reload_project|render_audio> [--arg <val|json>] [--dir <path>]
   blahblah bridge start [--port <9876>]
@@ -760,6 +817,66 @@ Usage:
       throw new Error(`Unknown history subcommand: "${subcommand}"`);
     }
 
+    // ─── CHECKPOINTS ───────────────────────────────────────────────────────
+    if (command === 'checkpoint') {
+      if (subcommand === 'create') {
+        const label = typeof options.label === 'string' ? options.label : (positional[2] || 'checkpoint');
+        const cp = await createCheckpoint(projectDir, { label });
+        printOutput(cp, options, `✓ Checkpoint ${cp.name} (project.json + ${cp.scripts} script file(s)). Undo everything since with: checkpoint restore`);
+        return;
+      }
+      if (subcommand === 'list') {
+        const list = await listCheckpoints(projectDir);
+        if (options.json) printOutput(list, options);
+        else if (list.length === 0) console.log('No checkpoints yet (checkpoint create --label <what you are about to do>).');
+        else console.log(list.map((c) => `${c.at}  ${c.label.padEnd(28)}  ${c.name}`).join('\n'));
+        return;
+      }
+      if (subcommand === 'restore') {
+        const name = positional[2] || (typeof options.name === 'string' ? options.name : 'latest');
+        const res = await restoreCheckpoint(projectDir, name, { dryRun: options.yes !== true });
+        if (options.json) {
+          printOutput({ ...res, needsYes: res.dryRun }, options);
+        } else {
+          console.log(res.dryRun
+            ? `Restoring checkpoint ${res.checkpoint.name} ("${res.checkpoint.label}") would undo:`
+            : `✓ Restored checkpoint ${res.checkpoint.name} ("${res.checkpoint.label}"). Undone:`);
+          console.log(formatProjectChange(res.changes).replace(/^/gm, '  '));
+          if (res.scriptsChanged.length) console.log(`  scripts put back: ${res.scriptsChanged.join(', ')}`);
+          if (res.scriptsAddedSince.length) console.log(`  scripts made after the checkpoint (kept, unused now): ${res.scriptsAddedSince.join(', ')}`);
+          if (res.dryRun) console.log('Run again with --yes to restore it (the current state stays in history).');
+        }
+        if (res.dryRun) process.exitCode = 2;
+        return;
+      }
+      throw new Error(`Unknown checkpoint subcommand: "${subcommand}"`);
+    }
+
+    // ─── REVIEW (Quality Check) ────────────────────────────────────────────
+    if (command === 'review') {
+      const limits = {};
+      for (const [opt, key] of [['target-lufs', 'targetLufs'], ['long-pause', 'longPauseSeconds'], ['subtitle-max-chars', 'subtitleMaxUnits'], ['subtitle-max-rate', 'subtitleMaxUnitsPerSecond']]) {
+        if (options[opt] !== undefined) limits[key] = numberOption(options, opt, undefined);
+      }
+      const report = await runReview(projectDir, {
+        video: typeof options.video === 'string' ? options.video : undefined,
+        reference: typeof options.reference === 'string' ? options.reference : undefined,
+        every: numberOption(options, 'every', 10),
+        limits,
+      });
+      if (options.json) {
+        printOutput(report, options);
+      } else {
+        const count = (s) => report.issues.filter((i) => i.severity === s).length;
+        console.log(`Review: ${count('error')} error, ${count('warn')} warning, ${count('info')} note`);
+        for (const i of report.issues.filter((x) => x.severity !== 'info').slice(0, 15)) console.log(`  [${i.severity}] ${i.message}`);
+        if (report.sheet) console.log(`Contact sheet: ${report.sheet.path}`);
+        if (report.referenceSheet) console.log(`Reference sheet: ${report.referenceSheet.path}`);
+        console.log(`Full report: ${report.markdownPath}`);
+      }
+      return;
+    }
+
     // ─── BRIDGE COMMANDS ───────────────────────────────────────────────────
     if (command === 'bridge') {
       if (subcommand === 'send') {
@@ -922,6 +1039,10 @@ Usage:
 
     throw new Error(`Unknown command "${command}". Run 'blahblah help' for usage.`);
   } catch (err) {
+    if (err instanceof DryRunStop) {
+      printDryRun(err, options);
+      return;
+    }
     if (options.json) {
       console.error(JSON.stringify({ error: err.message, stack: err.stack }));
     } else {

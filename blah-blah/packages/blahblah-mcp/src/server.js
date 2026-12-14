@@ -64,13 +64,37 @@ import {
   setTrackDucking,
   requestEditorFramePng,
   writeThumbnailJpeg,
+  previewProjectUpdate,
+  formatProjectChange,
+  createCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint,
+  runReview,
 } from '../../blahblah-core/src/index.js';
 
 // Every edit keeps the project.json it replaced in .blahblah-history/, labelled
 // with the tool that made it (see handleToolCall).
 let currentEditLabel = 'mcp edit';
-const updateProject = (dir, mutator, options = {}) =>
-  updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
+// dryRun: the edit runs on a copy and the tool reports what it would change.
+class McpDryRun extends Error {
+  constructor(preview) {
+    super('dry run');
+    this.preview = preview;
+  }
+}
+let currentDryRun = false;
+// The first edit of each project in a server session takes a Checkpoint, so
+// the whole session can be undone with blahblah_checkpoint_restore.
+const sessionCheckpoints = new Map();
+const updateProject = async (dir, mutator, options = {}) => {
+  if (currentDryRun) throw new McpDryRun(await previewProjectUpdate(dir, mutator));
+  const key = path.resolve(dir);
+  if (!sessionCheckpoints.has(key)) {
+    const cp = await createCheckpoint(dir, { label: 'mcp session start' }).catch(() => null);
+    sessionCheckpoints.set(key, cp?.name ?? null);
+  }
+  return updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
+};
 
 const SERVER_VERSION = '0.2.0';
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -727,7 +751,63 @@ export const TOOLS = [
       required: ['dir', 'file'],
     },
   },
+  {
+    name: 'blahblah_checkpoint_create',
+    description:
+      'Saves a Checkpoint (project.json + the project Scripts) before an editing session, so the whole session can be undone in one step. The first edit of a project in this server session takes one automatically.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, label: { type: 'string', description: 'What you are about to do' } },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_checkpoint_list',
+    description: 'Lists Checkpoints, newest first.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_checkpoint_restore',
+    description:
+      'Undoes everything since a Checkpoint (name from blahblah_checkpoint_list, or "latest"): project.json and changed Scripts go back. Without confirm: true it only reports what would be undone; show that to the user first.',
+    annotations: DESTRUCTIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, name: { type: 'string' }, confirm: { type: 'boolean' } },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_review',
+    description:
+      'Quality Check. With video (an exported file): loudness vs -14 LUFS, true peak, long pauses, black frames, and a contact sheet image of frames. Always: subtitle length/speed and clip structure. With reference: a contact sheet of the Reference too. Writes REPORT.md; look at the sheet images before saying the edit is done. Run it after big edits and at the end.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        video: { type: 'string', description: 'Exported video, relative to the project or absolute' },
+        reference: { type: 'string', description: 'Reference video or image to compare with' },
+        every: { type: 'number', minimum: 0.5, description: 'Seconds between contact-sheet frames (default 10)' },
+        targetLufs: { type: 'number' },
+        subtitleMaxChars: { type: 'number' },
+      },
+      required: ['dir'],
+    },
+  },
 ];
+
+// Every tool that removes or replaces work can first be run with dryRun: true.
+for (const tool of TOOLS) {
+  if (tool.annotations === DESTRUCTIVE && tool.name !== 'blahblah_checkpoint_restore') {
+    tool.inputSchema.properties.dryRun = {
+      type: 'boolean',
+      description: 'Only report what would change; save nothing.',
+    };
+  }
+}
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -795,9 +875,47 @@ export async function handleToolCall(name, args = {}) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
     throw new Error('Tool arguments must be an object.');
   }
-
   currentEditLabel = name.replace(/^blahblah_/, '');
+  currentDryRun = args.dryRun === true;
+  try {
+    return await runTool(name, args);
+  } catch (err) {
+    if (!(err instanceof McpDryRun)) throw err;
+    const { changes, problems } = err.preview;
+    return { dryRun: true, wouldChange: formatProjectChange(changes), changes, problems };
+  } finally {
+    currentDryRun = false;
+  }
+}
+
+async function runTool(name, args) {
   switch (name) {
+    case 'blahblah_checkpoint_create': {
+      const dir = requireDir(args);
+      return await createCheckpoint(dir, { label: args.label || 'checkpoint' });
+    }
+    case 'blahblah_checkpoint_list': {
+      return { checkpoints: await listCheckpoints(requireDir(args)) };
+    }
+    case 'blahblah_checkpoint_restore': {
+      const dir = requireDir(args);
+      const res = await restoreCheckpoint(dir, args.name || 'latest', { dryRun: args.confirm !== true });
+      return { ...res, summary: formatProjectChange(res.changes) };
+    }
+    case 'blahblah_review': {
+      const dir = requireDir(args);
+      const limits = {};
+      if (args.targetLufs !== undefined) limits.targetLufs = Number(args.targetLufs);
+      if (args.subtitleMaxChars !== undefined) limits.subtitleMaxUnits = Number(args.subtitleMaxChars);
+      const report = await runReview(dir, {
+        video: args.video,
+        reference: args.reference,
+        every: args.every !== undefined ? Number(args.every) : 10,
+        limits,
+      });
+      const { pauses, black, ...rest } = report;
+      return rest;
+    }
     case 'blahblah_render_audio': {
       const dir = requireDir(args);
       const start = numberOr(args.start, 0, 'start');
