@@ -64,6 +64,20 @@ import {
   listCheckpoints,
   restoreCheckpoint,
   runReview,
+  defaultLibraryDir,
+  initLibrary,
+  refreshLibraryTemplates,
+  listLibrarySkills,
+  linkLibrarySkills,
+  libraryStatus,
+  libraryDiff,
+  acceptLibraryChanges,
+  rejectLibraryChanges,
+  createLibrarySkill,
+  addLesson,
+  removeLesson,
+  listLessons,
+  loadPreferences,
 } from '../../blahblah-core/src/index.js';
 
 // Label of the command being run, recorded with every project.json backup
@@ -144,7 +158,7 @@ function parseArgs(args) {
   const positional = [];
 
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+    const arg = args[i] === '-m' ? '--m' : args[i];
     if (arg.startsWith('--')) {
       const key = arg.slice(2);
       if (key.startsWith('no-')) {
@@ -265,6 +279,17 @@ Usage:
       (Quality Check: loudness, long pauses, black frames, subtitles, clip structure,
        plus a contact sheet of frames; writes .blahblah-review/<time>/REPORT.md)
 
+  blahblah library init [--library <path>] [--no-git] [--no-link]
+      (the Library: Skills, Lessons, Styles, Scripts for every project; default Documents/Petalo Library,
+       or PETALO_LIBRARY; Skills are linked into ~/.claude/skills)
+  blahblah library status | diff [paths] | accept [-m <why>] [paths] | reject --yes [paths] | link | refresh | path
+      (a Skill/Script/Style change is a proposal until library accept)
+  blahblah skill list | skill new <name> --description "<what>. Use when <trigger>."
+  blahblah lesson add --text "<what to do>" [--key <pref> --value <v>] [--skill <name>] [--project] [--dir <path>]
+  blahblah lesson list [--dir <path>] [--json]  |  lesson remove <id> [--project]
+      (preference keys become CLI defaults: cut-silence.noise-db/.min-silence/.pad/.min-keep,
+       duck.amount/.attack/.release, fade.in/.out, review.target-lufs/.subtitle-max-chars/.long-pause)
+
   Every edit takes --dry-run (show what would change, save nothing). Edits that remove or
   replace work (entity remove, track remove, subtitle clear, history restore,
   ripple-close --remove-inside) only show what they would do until run again with --yes.
@@ -277,6 +302,9 @@ Usage:
 `);
     return;
   }
+
+  // Preferred values the user taught through Lessons are the defaults below.
+  const prefs = await loadPreferences({ projectDir });
 
   try {
     // ─── PROJECT COMMANDS ──────────────────────────────────────────────────
@@ -650,12 +678,13 @@ Usage:
       if (subcommand === 'fade') {
         const id = options.id || positional[2];
         if (!id) throw new Error('--id <clipId> is required.');
-        if (options.in === undefined && options.out === undefined) throw new Error('Give --in <sec> and/or --out <sec>.');
+        // Neither given: the lengths from Lessons (fade.in / fade.out), else 2 s / 3 s.
+        const neither = options.in === undefined && options.out === undefined;
         const res = await updateProject(projectDir, (project) =>
           setClipFade(project, {
             id,
-            fadeIn: options.in === undefined ? undefined : numberOption(options, 'in'),
-            fadeOut: options.out === undefined ? undefined : numberOption(options, 'out'),
+            fadeIn: neither ? prefs.num('fade.in', 2) : options.in === undefined ? undefined : numberOption(options, 'in'),
+            fadeOut: neither ? prefs.num('fade.out', 3) : options.out === undefined ? undefined : numberOption(options, 'out'),
           })
         );
         printOutput(res, options, res.map((r) => `✓ ${r.name || r.id}: fade in ${r.fadeIn}s, fade out ${r.fadeOut}s`).join('\n'));
@@ -668,9 +697,9 @@ Usage:
           setTrackDucking(project, {
             trackId,
             under: listOption(options, 'under'),
-            amountDb: options.amount === undefined ? undefined : numberOption(options, 'amount'),
-            attack: options.attack === undefined ? undefined : numberOption(options, 'attack'),
-            release: options.release === undefined ? undefined : numberOption(options, 'release'),
+            amountDb: options.amount === undefined ? prefs.num('duck.amount', undefined) : numberOption(options, 'amount'),
+            attack: options.attack === undefined ? prefs.num('duck.attack', undefined) : numberOption(options, 'attack'),
+            release: options.release === undefined ? prefs.num('duck.release', undefined) : numberOption(options, 'release'),
             off: options.off === true,
           })
         );
@@ -718,10 +747,10 @@ Usage:
         const { project } = await loadProject(projectDir);
         const plan = await planClipSilenceCut(projectDir, project, {
           clipId,
-          noiseDb: numberOption(options, 'noise-db', -35),
-          minSilence: numberOption(options, 'min-silence', 0.4),
-          pad: numberOption(options, 'pad', 0.1),
-          minKeep: numberOption(options, 'min-keep', 0.15),
+          noiseDb: numberOption(options, 'noise-db', prefs.num('cut-silence.noise-db', -35)),
+          minSilence: numberOption(options, 'min-silence', prefs.num('cut-silence.min-silence', 0.4)),
+          pad: numberOption(options, 'pad', prefs.num('cut-silence.pad', 0.1)),
+          minKeep: numberOption(options, 'min-keep', prefs.num('cut-silence.min-keep', 0.15)),
           voiceOnly: options['voice-only'] !== false,
         });
         if (options['dry-run'] === true) {
@@ -856,7 +885,9 @@ Usage:
     if (command === 'review') {
       const limits = {};
       for (const [opt, key] of [['target-lufs', 'targetLufs'], ['long-pause', 'longPauseSeconds'], ['subtitle-max-chars', 'subtitleMaxUnits'], ['subtitle-max-rate', 'subtitleMaxUnitsPerSecond']]) {
+        const fromLesson = prefs.num(`review.${opt}`, undefined);
         if (options[opt] !== undefined) limits[key] = numberOption(options, opt, undefined);
+        else if (fromLesson !== undefined) limits[key] = fromLesson;
       }
       const report = await runReview(projectDir, {
         video: typeof options.video === 'string' ? options.video : undefined,
@@ -875,6 +906,114 @@ Usage:
         console.log(`Full report: ${report.markdownPath}`);
       }
       return;
+    }
+
+    // ─── LIBRARY (Skills, Lessons, Styles, Scripts shared by all projects) ──
+    const libDir = typeof options.library === 'string' ? path.resolve(options.library) : defaultLibraryDir();
+    if (command === 'library') {
+      if (subcommand === 'init') {
+        const res = await initLibrary({ dir: libDir, useGit: options.git !== false });
+        const link = options.link === false ? null : await linkLibrarySkills({ dir: libDir });
+        printOutput({ ...res, link }, options,
+          `✓ Library at ${res.dir}${res.created.length ? ` (added ${res.created.length} file(s))` : ' (already complete)'}`
+          + (link ? `\n  Claude Code skills linked: ${[...link.linked, ...link.already].join(', ') || 'none'}` : '')
+          + (link?.conflicts.length ? `\n⚠ Not linked, the name is taken in ${link.target}: ${link.conflicts.map((c) => c.name).join(', ')}` : ''));
+        return;
+      }
+      if (subcommand === 'path') {
+        console.log(libDir);
+        return;
+      }
+      if (subcommand === 'link') {
+        const res = await linkLibrarySkills({ dir: libDir });
+        printOutput(res, options, `✓ Linked: ${res.linked.join(', ') || 'nothing new'}${res.conflicts.length ? `\n⚠ Name taken: ${res.conflicts.map((c) => c.name).join(', ')}` : ''}`);
+        return;
+      }
+      if (subcommand === 'status') {
+        const res = await libraryStatus({ dir: libDir });
+        printOutput(res, options, res.changes.length === 0
+          ? `✓ Library is clean (${res.dir}).`
+          : `Proposed changes waiting for the user's yes:\n  ${res.changes.map((c) => `${c.status} ${c.file}`).join('\n  ')}\nShow them with: library diff`);
+        return;
+      }
+      if (subcommand === 'diff') {
+        const text = await libraryDiff({ dir: libDir, paths: positional.slice(2) });
+        console.log(text || 'No proposed changes.');
+        return;
+      }
+      if (subcommand === 'accept') {
+        const message = typeof options.m === 'string' ? options.m : typeof options.message === 'string' ? options.message : 'library: accept changes';
+        const res = await acceptLibraryChanges({ dir: libDir, message, paths: positional.slice(2) });
+        printOutput(res, options, res.committed ? `✓ Accepted: ${res.files.join(', ')}` : 'Nothing to accept.');
+        return;
+      }
+      if (subcommand === 'reject') {
+        if (options.yes !== true) {
+          const res = await libraryStatus({ dir: libDir });
+          console.log(`Would throw away:\n  ${res.changes.map((c) => c.file).join('\n  ') || '(nothing)'}\nRun again with --yes.`);
+          process.exitCode = 2;
+          return;
+        }
+        const res = await rejectLibraryChanges({ dir: libDir, paths: positional.slice(2) });
+        printOutput(res, options, `✓ Thrown away: ${res.discarded.join(', ') || 'nothing'}`);
+        return;
+      }
+      if (subcommand === 'refresh') {
+        const res = await refreshLibraryTemplates({ dir: libDir });
+        printOutput(res, options, res.changed.length
+          ? `Templates updated as proposals: ${res.changed.join(', ')}\nReview with library diff, then library accept / library reject --yes.`
+          : '✓ Templates are up to date.');
+        return;
+      }
+      throw new Error(`Unknown library subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'skill') {
+      if (subcommand === 'list') {
+        const list = await listLibrarySkills({ dir: libDir });
+        if (options.json) printOutput(list, options);
+        else console.log(list.map((k) => `${k.name}\n    ${k.description}`).join('\n') || 'No Skills yet.');
+        return;
+      }
+      if (subcommand === 'new') {
+        const res = await createLibrarySkill({ dir: libDir, name: positional[2] || options.name, description: typeof options.description === 'string' ? options.description : '' });
+        printOutput(res, options, `✓ New Skill (a proposal until accepted): ${res.file}\nWrite it, then show library diff to the user.`);
+        return;
+      }
+      throw new Error(`Unknown skill subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'lesson') {
+      const scope = options.project === true ? 'project' : 'library';
+      if (subcommand === 'add') {
+        const res = await addLesson({
+          text: typeof options.text === 'string' ? options.text : positional.slice(2).join(' '),
+          key: typeof options.key === 'string' ? options.key : undefined,
+          value: options.value === undefined ? undefined : String(options.value),
+          skill: typeof options.skill === 'string' ? options.skill : undefined,
+          scope,
+          projectDir,
+          libraryDir: libDir,
+          from: path.basename(projectDir),
+        });
+        printOutput(res, options, `✓ ${scope === 'project' ? 'Project' : 'Library'} Lesson ${res.lesson.id}: ${res.lesson.text}`
+          + (res.lesson.key ? ` (${res.lesson.key} = ${JSON.stringify(res.lesson.value)})` : '')
+          + (res.replaced.length ? `\n  replaces ${res.replaced.join(', ')}` : ''));
+        return;
+      }
+      if (subcommand === 'list') {
+        const res = await listLessons({ projectDir, libraryDir: libDir });
+        if (options.json) printOutput(res, options);
+        else if (res.lessons.length === 0) console.log('No Lessons yet.');
+        else console.log(res.lessons.map((l) => `${l.id} [${l.scope}]${l.skill ? ` (${l.skill})` : ''} ${l.text}${l.key ? `  {${l.key} = ${JSON.stringify(l.value)}}` : ''}`).join('\n'));
+        return;
+      }
+      if (subcommand === 'remove') {
+        const res = await removeLesson(positional[2] || options.id, { scope, projectDir, libraryDir: libDir });
+        printOutput(res, options, `✓ Removed ${res.removed}`);
+        return;
+      }
+      throw new Error(`Unknown lesson subcommand: "${subcommand}"`);
     }
 
     // ─── BRIDGE COMMANDS ───────────────────────────────────────────────────

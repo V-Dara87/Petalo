@@ -70,6 +70,10 @@ import {
   listCheckpoints,
   restoreCheckpoint,
   runReview,
+  addLesson,
+  listLessons,
+  listLibrarySkills,
+  libraryStatus,
 } from '../../blahblah-core/src/index.js';
 
 // Every edit keeps the project.json it replaced in .blahblah-history/, labelled
@@ -797,6 +801,36 @@ export const TOOLS = [
       required: ['dir'],
     },
   },
+  {
+    name: 'blahblah_lesson_add',
+    description:
+      'Records a Lesson: a correction from the user that should apply from the start next time. Use after fixing a Note when the same fix would apply to the next video (scope "library"), or to this video only (scope "project"). key/value make it a preferred value the CLI uses as its default (e.g. cut-silence.noise-db = -40). Tell the user which Lessons you recorded.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        text: { type: 'string', description: 'What to do differently, one sentence' },
+        key: { type: 'string' },
+        value: { type: ['number', 'string', 'boolean'] },
+        skill: { type: 'string', description: 'The Skill this Lesson belongs to, if any' },
+        scope: { type: 'string', enum: ['library', 'project'] },
+      },
+      required: ['dir', 'text'],
+    },
+  },
+  {
+    name: 'blahblah_lesson_list',
+    description: 'Lists every Lesson that applies to the project (Library ones, then the project\'s own, which win). Read them at the start of a session: they override Skill steps.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_library_skills',
+    description: 'Lists the Skills in the user\'s Library and any proposed Library changes still waiting for the user\'s yes.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: {} },
+  },
 ];
 
 // Every tool that removes or replaces work can first be run with dryRun: true.
@@ -901,6 +935,26 @@ async function runTool(name, args) {
       const dir = requireDir(args);
       const res = await restoreCheckpoint(dir, args.name || 'latest', { dryRun: args.confirm !== true });
       return { ...res, summary: formatProjectChange(res.changes) };
+    }
+    case 'blahblah_lesson_add': {
+      const dir = requireDir(args);
+      return await addLesson({
+        text: args.text,
+        key: args.key,
+        value: args.value,
+        skill: args.skill,
+        scope: args.scope === 'project' ? 'project' : 'library',
+        projectDir: dir,
+        from: path.basename(dir),
+      });
+    }
+    case 'blahblah_lesson_list': {
+      return await listLessons({ projectDir: requireDir(args) });
+    }
+    case 'blahblah_library_skills': {
+      const skills = await listLibrarySkills();
+      const { changes } = await libraryStatus();
+      return { skills, proposedChanges: changes };
     }
     case 'blahblah_review': {
       const dir = requireDir(args);

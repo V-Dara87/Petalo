@@ -35,6 +35,15 @@ you change anything.
 - \`.blahblah-history/\`: a copy of project.json from before every CLI or MCP
   edit, plus \`log.jsonl\`. This is how an edit gets undone.
 
+## Before you start
+
+- If the owner's Library has a Skill for the task (\`blahblah skill list\`;
+  in Claude Code they show up as \`petalo-*\` skills), follow it.
+- \`blahblah checkpoint create --label "<what you are about to do>"\` first:
+  \`blahblah checkpoint restore\` then undoes your whole session.
+- \`blahblah lesson list\` shows corrections the owner made before. Follow
+  them; record new ones with \`blahblah lesson add\`.
+
 ## How to edit
 
 1. Prefer the \`blahblah\` CLI (or the \`blahblah_*\` MCP tools) over writing
@@ -57,6 +66,12 @@ you change anything.
 - \`blahblah render audio --start <sec> --duration <sec>\` renders the mix and
   reports its loudness. YouTube plays at -14 LUFS.
 - Look at the frame before you say an edit looks right.
+- \`blahblah review\` checks subtitles and clip structure; with
+  \`--video <exported file>\` also loudness, long pauses and black frames, and
+  writes a contact sheet of frames to look at. Run it after big edits and at
+  the end.
+- Edits that remove work only show what they would do until you add
+  \`--yes\`; \`--dry-run\` previews any edit.
 
 ## Handing over
 

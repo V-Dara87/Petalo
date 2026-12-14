@@ -18,3 +18,5 @@ export * from './change.js';
 export * from './checkpoint.js';
 export * from './media.js';
 export * from './review.js';
+export * from './library.js';
+export * from './lessons.js';
