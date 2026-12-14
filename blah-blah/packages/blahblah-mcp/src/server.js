@@ -77,6 +77,14 @@ import {
   readCatalog,
   importLibraryScript,
   promoteScript,
+  analyzeStyle,
+  readStyle,
+  listStyles,
+  updateStyleLook,
+  measureStyle,
+  compareToStyle,
+  LOOK_FIELDS,
+  loadPreferences,
 } from '../../blahblah-core/src/index.js';
 
 // Every edit keeps the project.json it replaced in .blahblah-history/, labelled
@@ -800,6 +808,7 @@ export const TOOLS = [
         every: { type: 'number', minimum: 0.5, description: 'Seconds between contact-sheet frames (default 10)' },
         targetLufs: { type: 'number' },
         subtitleMaxChars: { type: 'number' },
+        style: { type: 'string', description: 'Style Profile name: also compare cut tempo and pacing with it (needs video)' },
       },
       required: ['dir'],
     },
@@ -867,6 +876,42 @@ export const TOOLS = [
       },
       required: ['dir', 'name', 'description'],
     },
+  },
+  {
+    name: 'blahblah_style_analyze',
+    description:
+      'Makes a Style Profile from Reference videos (local files the user gave): measures cut tempo, loudness and voice pacing, and saves a contact sheet, waveform and frames to study. The References are only analysed, never copied. Then look at the frames and fill the look with blahblah_style_set. A proposal until the user accepts it (library accept).',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Base folder for relative file paths (usually the project)' },
+        name: { type: 'string' },
+        files: { type: 'array', items: { type: 'string' }, minItems: 1 },
+        frames: { type: 'number', minimum: 1, maximum: 24 },
+      },
+      required: ['name', 'files'],
+    },
+  },
+  {
+    name: 'blahblah_style_set',
+    description: `Fills the part of a Style Profile you judge by eye. look fields: ${Object.keys(LOOK_FIELDS).join(', ')} (text or an object each; empty string clears). rules: short sentences an edit in this style follows (replaces the list).`,
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        look: { type: 'object' },
+        rules: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'blahblah_style_show',
+    description: 'One Style Profile (numbers, look, rules, study frame paths), or the list of profiles when name is left out.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
   },
 ];
 
@@ -1006,16 +1051,40 @@ async function runTool(name, args) {
         force: args.force === true,
       });
     }
+    case 'blahblah_style_analyze': {
+      const base = args.dir ? resolveProjectDir(args.dir) : process.cwd();
+      const files = (args.files || []).map((f) => assertAllowedPath(path.resolve(base, String(f))));
+      const { dir, style } = await analyzeStyle({ name: args.name, files, frames: args.frames });
+      return { dir, style };
+    }
+    case 'blahblah_style_set': {
+      return await updateStyleLook(args.name, { look: args.look || {}, rules: args.rules });
+    }
+    case 'blahblah_style_show': {
+      return args.name ? await readStyle(args.name) : { styles: await listStyles() };
+    }
     case 'blahblah_review': {
       const dir = requireDir(args);
+      // Lessons' review.* preferences first, then the arguments.
+      const prefs = await loadPreferences({ projectDir: dir });
       const limits = {};
+      for (const [key, limit] of [['review.target-lufs', 'targetLufs'], ['review.long-pause', 'longPauseSeconds'], ['review.subtitle-max-chars', 'subtitleMaxUnits'], ['review.subtitle-max-rate', 'subtitleMaxUnitsPerSecond']]) {
+        const v = prefs.num(key, undefined);
+        if (v !== undefined) limits[limit] = v;
+      }
       if (args.targetLufs !== undefined) limits.targetLufs = Number(args.targetLufs);
       if (args.subtitleMaxChars !== undefined) limits.subtitleMaxUnits = Number(args.subtitleMaxChars);
+      const style = args.style ? await readStyle(args.style) : null;
       const report = await runReview(dir, {
         video: args.video,
         reference: args.reference,
         every: args.every !== undefined ? Number(args.every) : 10,
         limits,
+        extend: style ? async (r) => {
+          if (!r.video) return;
+          const own = await measureStyle(r.video.path);
+          r.issues.push(...compareToStyle(own, style));
+        } : undefined,
       });
       const { pauses, black, ...rest } = report;
       return rest;

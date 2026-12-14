@@ -82,6 +82,12 @@ import {
   importLibraryScript,
   readCatalog,
   extractFrame,
+  analyzeStyle,
+  readStyle,
+  listStyles,
+  updateStyleLook,
+  measureStyle,
+  compareToStyle,
 } from '../../blahblah-core/src/index.js';
 
 // Label of the command being run, recorded with every project.json backup
@@ -246,6 +252,12 @@ Usage:
       (proposes the project's Script for the Library, with a sample frame from the open app)
   blahblah catalog [--dir <path>] [--json]        (the Script Catalog: reuse before writing a new Script)
   blahblah catalog import <Name> [--force] [--dir <path>]
+  blahblah style analyze --name <style> --file <ref.mp4[,ref2.mp4]> [--frames 8]
+      (Style Profile from References: cut tempo, loudness, pacing, plus a sheet, waveform and frames
+       to study; the References themselves are not copied)
+  blahblah style list | style show <name> | style set <name> --look '<json>' [--rules '<json array>']
+      (look fields: subtitles, titles, emphasis, music, sfx, layout)
+  blahblah review --video <file> --style <name>   (also compares cut tempo and pacing with the style)
   blahblah reference frame --file <video> --time <sec> [--out <png>]   (one Reference frame to study)
 
   blahblah render frame --time <sec> [--out <file>] [--format <png|svg>] [--source <editor|schematic|auto>] [--max-size <px, 0=full>] [--dir <path>] [--json]
@@ -916,11 +928,23 @@ Usage:
         if (options[opt] !== undefined) limits[key] = numberOption(options, opt, undefined);
         else if (fromLesson !== undefined) limits[key] = fromLesson;
       }
+      const styleName = typeof options.style === 'string' ? options.style : null;
+      const style = styleName ? await readStyle(styleName, { libraryDir: libDir }) : null;
       const report = await runReview(projectDir, {
         video: typeof options.video === 'string' ? options.video : undefined,
         reference: typeof options.reference === 'string' ? options.reference : undefined,
         every: numberOption(options, 'every', 10),
         limits,
+        extend: style ? async (r) => {
+          if (!r.video) {
+            r.extra.push(`Style "${style.name}": give --video to compare cut tempo and pacing.`);
+            return;
+          }
+          const own = await measureStyle(r.video.path);
+          r.style = { name: style.name, own: { cuts: { ...own.cuts, times: undefined }, pauses: own.pauses } };
+          r.issues.push(...compareToStyle(own, style));
+          r.extra.push(`## Style "${style.name}"`, '', `Yours: shot ${own.cuts?.shotMedian ?? '?'} s, ${own.pauses?.pausesPerMinute ?? '?'} pauses/min. Style: shot ${style.measured.shotMedian ?? '?'} s, ${style.measured.pausesPerMinute ?? '?'} pauses/min.`, 'Compare the look by eye: the style\'s STYLE.md and frames against your contact sheet.');
+        } : undefined,
       });
       if (options.json) {
         printOutput(report, options);
@@ -1027,6 +1051,42 @@ Usage:
         return;
       }
       throw new Error(`Unknown reference subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'style') {
+      if (subcommand === 'analyze') {
+        const name = typeof options.name === 'string' ? options.name : positional[2];
+        const files = (listOption(options, 'file') || []).map((f) => path.resolve(projectDir, f));
+        const { dir, style } = await analyzeStyle({ name, files, libraryDir: libDir, frames: numberOption(options, 'frames', 8) });
+        const m = style.measured;
+        printOutput(options.json ? style : undefined, options,
+          `✓ Style Profile "${style.name}" measured (a proposal until library accept): ${dir}\n`
+          + `  cuts ${m.cutsPerMinute ?? '?'}/min (first minute ${m.hookCutsPerMinute ?? '?'}), typical shot ${m.shotMedian ?? '?'} s\n`
+          + `  loudness ${m.loudnessLufs ?? '?'} LUFS, ${m.pausesPerMinute ?? '?'} pauses/min, typical pause ${m.pauseMedian ?? '?'} s\n`
+          + `Next: look at sheet.jpg and frames/, then fill the look with style set ${style.name} --look '<json>'.`);
+        return;
+      }
+      if (subcommand === 'list') {
+        const list = await listStyles({ libraryDir: libDir });
+        if (options.json) printOutput(list, options);
+        else console.log(list.map((st) => `${st.name}  (${st.references} Reference(s); look filled: ${st.lookFilled.join(', ') || 'nothing yet'})`).join('\n') || 'No Style Profiles yet.');
+        return;
+      }
+      if (subcommand === 'show') {
+        const st = await readStyle(positional[2] || options.name, { libraryDir: libDir });
+        if (options.json) printOutput(st, options);
+        else console.log(await fs.readFile(path.join(libDir, 'styles', st.name, 'STYLE.md'), 'utf8'));
+        return;
+      }
+      if (subcommand === 'set') {
+        const name = positional[2] || options.name;
+        const look = typeof options.look === 'string' ? JSON.parse(options.look) : {};
+        const rules = typeof options.rules === 'string' ? JSON.parse(options.rules) : undefined;
+        const st = await updateStyleLook(name, { look, rules, libraryDir: libDir });
+        printOutput(options.json ? st : undefined, options, `✓ Style "${st.name}" updated; look filled: ${Object.keys(st.look).join(', ') || 'nothing'}.`);
+        return;
+      }
+      throw new Error(`Unknown style subcommand: "${subcommand}"`);
     }
 
     if (command === 'skill') {

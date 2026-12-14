@@ -7,6 +7,8 @@ description: Edits a Petalo (BlahBlah) devlog video from a voice-over recording 
 
 Follow `{{LIBRARY}}/RULES.md` for the whole session: it opens with a Checkpoint and Lessons, which come before step 1.
 
+When the user names a style or gives videos to copy, apply the petalo-copy-style Skill, part B, through steps 2–5.
+
 The project folder is the one holding `project.json`. `bb project inspect` shows its tracks and clips; `bb help` the commands.
 
 ## Steps
