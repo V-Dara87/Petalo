@@ -23,6 +23,7 @@ import { isTauri } from '../../services/tauriFsAdapter';
 import { failedInsertTrackNames, isFxChainActive } from '../../utils/fxChain';
 import { bounceTracksForExport, mixTrackFxBounces } from '../../services/trackFxBounce';
 import { renderExportAudio } from '../../services/exportAudio';
+import { measureLoudness, computeNormalizationGainDb, DEFAULT_LOUDNESS_TARGET_LUFS } from '../../services/loudness';
 import { openExportFileStream } from '../../services/exportFileStream';
 import {
   drawExportFrame,
@@ -123,6 +124,11 @@ export function ExportModal({
   const [motionBlurEnabled, setMotionBlurEnabled] = useState(false);
   const [motionBlurSamples, setMotionBlurSamples] = useState('8');
   const [motionBlurAngle, setMotionBlurAngle] = useState('180');
+  // Loudness normalization: measure the rendered mix and set it to the
+  // level YouTube plays at (-14 LUFS), never pushing the peak past -1 dBTP.
+  const [normalizeLoudness, setNormalizeLoudness] = useState(
+    () => localStorage.getItem('blahblah.export.normalizeLoudness') !== 'off'
+  );
  
   // Export engine: 'webcodecs' (default/browser) or 'ffmpeg' (Tauri sidecar)
   const [engine, setEngine] = useState('webcodecs');
@@ -306,6 +312,7 @@ export function ExportModal({
     let tempIntermediatePath = null;
     // Desktop: the export's audio, rendered in Rust (see step 1b).
     let audioWavPath = null;
+    let audioGainDb = 0;
     if (isTauri()) {
       try {
         const { save } = await import('@tauri-apps/plugin-dialog');
@@ -474,6 +481,16 @@ export function ExportModal({
           if (rendered) {
             audioWavPath = rendered.path;
             profile.note('audioRender', rendered.report);
+            if (normalizeLoudness) {
+              try {
+                setAudioDetail('measuring loudness');
+                const loudness = await measureLoudness(audioWavPath);
+                audioGainDb = computeNormalizationGainDb({ ...loudness, targetLufs: DEFAULT_LOUDNESS_TARGET_LUFS });
+                profile.note('loudness', { ...loudness, gainDb: audioGainDb });
+              } catch (loudErr) {
+                console.warn('Export audio: loudness measurement failed, keeping the mix as is:', loudErr);
+              }
+            }
           }
         } catch (err) {
           console.warn('Export audio: Rust render failed, mixing in the webview instead:', err);
@@ -825,6 +842,7 @@ export function ExportModal({
             height: encodeHeight,
             totalDurationSec: exportDuration,
             audioPath: audioWavPath,
+            audioGainDb,
             onProgress: ({ percent, frame, speed }) => {
               const overall = Math.min(99, progressFrom + Math.round(percent * (99 - progressFrom) / 100));
               setProgress(overall);
@@ -1236,6 +1254,24 @@ export function ExportModal({
                       </div>
                     </>
                   )}
+
+                  <div className="param-field">
+                    <label className="param-label">Loudness</label>
+                    <select
+                      className="unity-select"
+                      value={normalizeLoudness ? 'on' : 'off'}
+                      onChange={(e) => {
+                        const on = e.target.value === 'on';
+                        setNormalizeLoudness(on);
+                        localStorage.setItem('blahblah.export.normalizeLoudness', on ? 'on' : 'off');
+                      }}
+                      disabled={isExporting}
+                      title="Measures the finished mix and sets it to -14 LUFS, the level YouTube plays at. The peak never goes past -1 dB."
+                    >
+                      <option value="on">Normalize to -14 LUFS (YouTube)</option>
+                      <option value="off">Keep as mixed</option>
+                    </select>
+                  </div>
 
                   <div className="param-field">
                     <label className="param-label">Motion Blur</label>
