@@ -4,10 +4,11 @@ import { Scissors, Copy, ClipboardPaste, ArrowLeftToLine, Unlink, Link2, Message
 import { addNoteAt } from '../../../hooks/notesStore';
 import { DEFAULT_RANGE_SECONDS } from '../../../services/notesCore';
 import { rippleClipIds, rippleMinDelta } from '../../../utils/rippleMove';
-import { buildTimelineScene, CLIP_ZONES, isPhraseZone } from '../../../utils/timelineScene';
+import { buildTimelineScene, CLIP_ZONES, isPhraseZone, fadeComponentOf } from '../../../utils/timelineScene';
 import { getSubtitleTrack, replaceSubtitleTrack, movePhrase, resizePhrase } from '../../../utils/subtitlePhraseEdit';
 import { readTimelineTheme, drawTimelineScene, waveformRectFor, wantsWaveform, cursorForZone } from './drawTimeline';
-import { bucketsForCard } from './drawWaveform';
+import { waveformWindowFor } from '../../../utils/waveformResolution';
+import { computeDuckingByTrack } from '../../../engine/audioRenderPlan';
 import { getWaveformPeaks } from '../../../utils/audioWaveform';
 import { subscribePeaksUpdated } from '../../../services/peakCache';
 import { subscribeThemeChanges } from '../../../services/themeSettings';
@@ -362,6 +363,12 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   // back on a zoom step or a trim drag — see ensureEnvelope. Bounded like
   // envelopeRef: only clips that have drawn something ever get an entry.
   const lastEnvelopeRef = useRef(new Map());
+  // The visible content range of the last drawn frame: a deep-zoomed clip
+  // requests only the waveform tiles under it (waveformWindowFor).
+  const waveformViewRef = useRef({ scrollLeft: 0, width: 0 });
+  // Auto-ducking per track (audioRenderPlan.computeDuckingByTrack), rebuilt
+  // only when the clips or tracks change; drawn as a line on ducked clips.
+  const duckingCacheRef = useRef({ clips: null, tracks: null, ducking: new Map() });
   const [stateVersion, setStateVersion] = useState(0); // bumps when async peaks land
  
   // Current hover result from scene.hitTest, or null when the pointer is off
@@ -492,7 +499,6 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     if (!wantsWaveform(item)) return null;
     const rect = waveformRectFor(item);
     if (!rect) return null;
-    const numPeaks = bucketsForCard(rect.width, rect.height);
     // Quantised so a trim drag (which changes the in/out points every frame)
     // reuses one envelope for a whole run of frames instead of issuing a slice
     // per frame. A clip shorter than the quantum keeps its exact window, so the
@@ -503,8 +509,29 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       startSec = item.audioStartSec;
       endSec = item.audioEndSec;
     }
+    // Long clips zoomed in get only the on-screen tiles, at full detail.
+    const view = waveformViewRef.current;
+    const win = waveformWindowFor({
+      x: rect.x,
+      width: rect.width,
+      height: rect.height,
+      startSec,
+      endSec,
+      viewLeft: view.scrollLeft,
+      viewWidth: view.width,
+    });
+    if (!win) return null;
     const url = item.audioUrl;
-    return { url, numPeaks, startSec, endSec, key: `${url}::${numPeaks}::${startSec}::${endSec}` };
+    const { numPeaks, frac0, frac1 } = win;
+    return {
+      url,
+      numPeaks,
+      startSec: win.startSec,
+      endSec: win.endSec,
+      frac0,
+      frac1,
+      key: `${url}::${numPeaks}::${win.startSec}::${win.endSec}`,
+    };
   }, []);
 
   /**
@@ -524,7 +551,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   const ensureEnvelope = useCallback((item) => {
     const request = waveformRequestFor(item);
     if (!request) return null;
-    const { url, numPeaks, startSec, endSec, key } = request;
+    const { url, numPeaks, startSec, endSec, key, frac0, frac1 } = request;
 
     const entry = envelopeRef.current.get(key);
     if (entry) {
@@ -550,11 +577,13 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       getWaveformPeaks(url, numPeaks, startSec, endSec)
         .then((envelope) => {
           const ready = Boolean(envelope?.mins?.length);
+          // A tile covers part of the box: say which (drawTimeline places it).
+          const placed = ready && (frac0 > 0 || frac1 < 1) ? { ...envelope, frac0, frac1 } : envelope;
           envelopeRef.current.set(key, {
             status: ready ? 'ready' : 'empty',
-            envelope: ready ? envelope : null,
+            envelope: ready ? placed : null,
           });
-          if (ready) rememberEnvelope(item.id, envelope);
+          if (ready) rememberEnvelope(item.id, placed);
         })
         .catch(() => {
           envelopeRef.current.set(key, { status: 'empty', envelope: null });
@@ -623,6 +652,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     // scene and never goes through React at all.
     const dragPreview = buildDragPreviewOverrides(currentScene, getDragPreview());
  
+    waveformViewRef.current = { scrollLeft: scrollEl.scrollLeft, width };
     drawTimelineScene(ctx, {
       scene: currentScene,
       theme: themeRef.current,
@@ -652,6 +682,14 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             }
           : null,
         silenceCuts: cuts,
+        ducking: (() => {
+          const cache = duckingCacheRef.current;
+          const { clips: allClips, tracks: allTracks } = latestRef.current;
+          if (cache.clips !== allClips || cache.tracks !== allTracks) {
+            duckingCacheRef.current = { clips: allClips, tracks: allTracks, ducking: computeDuckingByTrack(allClips || [], allTracks || []) };
+          }
+          return duckingCacheRef.current.ducking;
+        })(),
         // Which lane an in-progress drop is hovering, so drawLaneBackground can
         // paint the same blue `drag-target` highlight the DOM path gets from
         // `.track-lane-row.drag-target`.
@@ -1472,6 +1510,78 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   }, [scrollRef, getSnappedTime, onSelectClip, onUpdateClip]);
 
   /**
+   * Drag a clip's fade-in / fade-out handle (FADE_IN / FADE_OUT zone). The
+   * fade is stored on the clip's sound component (audioEnvelope.js); one
+   * commit per gesture, Escape cancels, like the phrase drag above.
+   */
+  const startFadeDrag = useCallback((event, hit, side) => {
+    const clip = hit.item.clip;
+    const { pixelsPerSecond: pps } = latestRef.current;
+    const comp = fadeComponentOf(clip);
+    if (!clip || !pps || !comp || !(clip.duration > 0)) return;
+    const key = side === 'in' ? 'fadeIn' : 'fadeOut';
+    const otherKey = side === 'in' ? 'fadeOut' : 'fadeIn';
+    const orig = Number(comp[key]) || 0;
+    const room = Math.max(0, clip.duration - (Number(comp[otherKey]) || 0));
+    const startX = event.clientX;
+    let latest = null;
+    let frameId = null;
+
+    const process = () => {
+      frameId = null;
+      if (!latest) return;
+      const delta = (latest.clientX - startX) / pps;
+      let next = side === 'in' ? orig + delta : orig - delta;
+      next = Math.round(Math.min(room, Math.max(0, next)) * 100) / 100;
+      const components = clip.components.map((c) => (c === comp ? { ...c, [key]: next } : c));
+      setDragPreview([{ id: clip.id, updates: { components } }]);
+    };
+    const onMove = (moveEvent) => {
+      latest = moveEvent;
+      if (frameId == null) frameId = requestAnimationFrame(process);
+    };
+    const remove = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+    const onKeyDown = (keyEvent) => {
+      if (keyEvent.key !== 'Escape') return;
+      keyEvent.preventDefault();
+      if (frameId != null) cancelAnimationFrame(frameId);
+      dragActiveRef.current = false;
+      clearDragPreview();
+      setTimelineDragging(false);
+      remove();
+    };
+    const onUp = () => {
+      if (frameId != null) cancelAnimationFrame(frameId);
+      if (latest) process();
+      const batch = dragPreviewUpdates(getDragPreview(), [clip]);
+      dragActiveRef.current = false;
+      setTimelineDragging(false);
+      onSelectClip?.(clip.id);
+      if (batch.length > 0) {
+        holdPreviewUntilNextScene();
+        startTransition(() => {
+          batch.forEach((u) => onUpdateClip?.(u.id, u.updates));
+        });
+      } else {
+        clearDragPreview();
+      }
+      remove();
+    };
+
+    dragActiveRef.current = true;
+    setTimelineDragging(true);
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('keydown', onKeyDown);
+  }, [onSelectClip, onUpdateClip]);
+
+  /**
    * Begin a transition's edge resize (TRANSITION_EDGE_LEFT / _RIGHT zone),
    * mirroring TransitionClipItem.jsx's `makeEdgePointerDown` verbatim (plan
    * step 5) — see the file header for the behavioural summary. `hit` is the
@@ -1674,6 +1784,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startPhraseDrag(event, press.hit, zone === CLIP_ZONES.PHRASE_TRIM_LEFT ? 'left' : zone === CLIP_ZONES.PHRASE_TRIM_RIGHT ? 'right' : 'move');
           return;
         }
+        if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) {
+          pressRef.current = null;
+          startFadeDrag(event, press.hit, zone === CLIP_ZONES.FADE_IN ? 'in' : 'out');
+          return;
+        }
         if (zone === CLIP_ZONES.PICKWHIP) {
           pressRef.current = null;
           startPickwhipDrag(event, press.hit);
@@ -1720,7 +1835,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       hoverRef.current = nextHover;
       schedule();
     }
-  }, [hitTestAtClientPoint, schedule, startMoveDrag, startTrimDrag, startPhraseDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [hitTestAtClientPoint, schedule, startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
   const handlePointerLeave = useCallback((event) => {
     if (lassoDragRef.current) return;
@@ -1747,6 +1862,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startTransitionEdgeDrag(event, press.hit, zone === CLIP_ZONES.TRANSITION_EDGE_LEFT ? 'start' : 'end');
         } else if (zone === CLIP_ZONES.PICKWHIP) {
           startPickwhipDrag(event, press.hit);
+        } else if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) {
+          startFadeDrag(event, press.hit, zone === CLIP_ZONES.FADE_IN ? 'in' : 'out');
         } else if (isPhraseZone(zone)) {
           startPhraseDrag(event, press.hit, zone === CLIP_ZONES.PHRASE_TRIM_LEFT ? 'left' : zone === CLIP_ZONES.PHRASE_TRIM_RIGHT ? 'right' : 'move');
         }
@@ -1763,7 +1880,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       hoverRef.current = null;
       setHoverVersion((v) => v + 1);
     }
-  }, [startMoveDrag, startTrimDrag, startPhraseDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
  
   /**

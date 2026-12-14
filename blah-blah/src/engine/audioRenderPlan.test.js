@@ -169,3 +169,39 @@ test('a Wet Bounce is placed like the mixer plays it, with the track gain', () =
   );
   assert.equal(p.items[0].decodeStart, 6);
 });
+
+test('a clip fade becomes gain points; a clip without one stays flat', async () => {
+  const { items } = plan([
+    audioClip('faded', { startTime: 2, duration: 4, volume: 0.5, components: [{ type: 'AudioSource', src: 'media/voice.wav', volume: 0.5, fadeIn: 1, fadeOut: 2 }] }),
+    audioClip('plain', { trackId: 't2' }),
+  ]);
+  const faded = items.find((i) => i.entityId === 'faded');
+  assert.deepEqual(faded.gain, [[0, 0], [1, 0.5], [2, 0.5], [4, 0]]);
+  assert.equal(items.find((i) => i.entityId === 'plain').gain, null);
+});
+
+test('a ducked track dips while the voice track sounds, also when bounced through its Insert Chain', () => {
+  const tracks = [track('voice'), track('bgm', { ducking: { by: ['voice'], amountDb: -20, attack: 0.5, release: 1 } })];
+  const entities = [
+    audioClip('v', { trackId: 'voice', startTime: 5, duration: 5 }),
+    audioClip('music', { trackId: 'bgm', startTime: 0, duration: 20 }),
+  ];
+  const p = plan(entities, { tracks });
+  const music = p.items.find((i) => i.entityId === 'music');
+  assert.deepEqual(music.gain.map(([t, g]) => [t, Math.round(g * 1000) / 1000]), [[0, 1], [4.5, 1], [5, 0.1], [10, 0.1], [11, 1], [20, 1]]);
+  assert.equal(p.items.find((i) => i.entityId === 'v').gain, null);
+
+  const dry = plan(entities, { tracks, skipTrackIds: new Set(['bgm']) });
+  const wet = withWetBounces(dry, [{ trackId: 'bgm', path: 'C:/cache/bgm.wav', startTime: 0 }], () => 1);
+  const bounce = wet.items.find((i) => i.name.startsWith('Insert Chain'));
+  assert.equal(bounce.gain.find(([t]) => t === 5)[1].toFixed(3), '0.100');
+});
+
+test('a muted voice track does not duck the music', () => {
+  const tracks = [track('voice', { muted: true }), track('bgm', { ducking: { by: ['voice'] } })];
+  const p = plan([
+    audioClip('v', { trackId: 'voice', startTime: 5, duration: 5 }),
+    audioClip('music', { trackId: 'bgm', startTime: 0, duration: 20 }),
+  ], { tracks });
+  assert.equal(p.items.find((i) => i.entityId === 'music').gain, null);
+});

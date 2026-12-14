@@ -74,6 +74,15 @@ test('ffmpegExportRunner - buildFfmpegExportArgs validation', async (t) => {
     assert.deepEqual(args.slice(0, 9), ['-y', '-i', 'video.mp4', '-i', 'audio.wav', '-map', '0:v:0', '-map', '1:a:0']);
   });
 
+  await t.test('loudness gain is applied to the rendered WAV', () => {
+    const args = buildFfmpegExportArgs({ inputPath: 'v.mp4', audioPath: 'a.wav', outputPath: 'o.mp4', format: 'remux', audioGainDb: -3.456 });
+    assert.equal(args[args.indexOf('-af') + 1], 'volume=-3.46dB');
+    const none = buildFfmpegExportArgs({ inputPath: 'v.mp4', audioPath: 'a.wav', outputPath: 'o.mp4', format: 'remux', audioGainDb: 0.01 });
+    assert.ok(!none.includes('-af'));
+    const noAudio = buildFfmpegExportArgs({ inputPath: 'v.mp4', outputPath: 'o.mp4', format: 'mp4_h264', audioGainDb: 4 });
+    assert.ok(!noAudio.includes('-af'));
+  });
+
   await t.test('remux copies the video and encodes the audio once', () => {
     const args = buildFfmpegExportArgs({ inputPath: 'video.mp4', audioPath: 'audio.wav', outputPath: 'out.mp4', format: 'remux' });
     assert.equal(args[args.indexOf('-c:v') + 1], 'copy');

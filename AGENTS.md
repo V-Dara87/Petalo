@@ -77,3 +77,11 @@ When users review videos in BlahBlah, they can press `M` or click `+ Note` / `Dr
    - `"agentReply": "<Short summary of changes>"`
 5. **Rules**: Never delete notes, do not alter note IDs, and do not touch `frames/`. If impossible or unclear, set `"done": false` and explain in `"agentReply"`.
 
+## AI editing sessions: Skills, Lessons, Checkpoints, review
+
+- `npm run cli -- library init` creates the user's Library (default `Documents/Petalo Library`, git-tracked) with the Skills `petalo-devlog-edit` and `petalo-make-skill`, and links them into `~/.claude/skills`. Its `RULES.md` holds the session rules every Skill follows.
+- `checkpoint create` before a session; `checkpoint restore --yes` undoes all of it (Scripts too). The MCP server takes one on its first edit.
+- `lesson add/list`: corrections that apply from the start next time; keyed Lessons become CLI defaults.
+- `review [--video <export>] [--reference <file>]`: Quality Check plus a contact sheet; read REPORT.md and look at the sheet.
+- Every edit takes `--dry-run`; removals wait for `--yes`. A Skill change is a proposal until `library accept`.
+- Terms are defined in `CONTEXT.md` (Skill, Lesson, Library, Reference, Style Profile, Quality Check, Checkpoint, Script Catalog).

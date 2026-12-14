@@ -16,6 +16,7 @@ import {
   listenForOpenedProjects,
 } from '../services/projectFile';
 import { precompileAllProjectScripts } from '../engine/scriptRunner';
+import { showNotice } from '../utils/notice';
 
 // Project folders the user has explicitly trusted this session. A project may
 // contain scripts — arbitrary code that runs in the editor — so opening one
@@ -87,6 +88,7 @@ export function useProjectFileActions({
   scripts,
   setScripts,
   resetProjectHistoryState,
+  setProjectHistoryState,
   projectFolderHandle,
   setProjectFolderHandle,
   setProjectName,
@@ -168,6 +170,35 @@ export function useProjectFileActions({
     ensureProjectFile(dirHandle, loaded.projectName);
   }, [resetProjectHistoryState]);
  
+  // Take in project.json after something outside the editor (the CLI, the MCP
+  // server, an AI agent, a text editor) rewrote it, WITHOUT resetting undo:
+  // the disk state lands as one ordinary edit, so a single Ctrl+Z returns to
+  // exactly what the editor showed before, unsaved edits included. That is
+  // why this never needs to ask: nothing in memory is lost.
+  const reloadProjectFromDisk = useCallback(async (dirHandle) => {
+    if (!dirHandle) return false;
+    // The watcher and an explicit bridge `reload_project` often both fire for
+    // one write: the second finds nothing new and must not add an undo step.
+    if (!(await checkProjectJsonForChanges(dirHandle))) return true;
+    const loaded = await loadProjectFromDirectory(dirHandle, INITIAL_TRACKS);
+    if (!loaded) return false;
+    setProjectName(loaded.projectName);
+    setResolution(loaded.resolution || DEFAULT_RESOLUTION);
+    setProjectHistoryState(() => ({
+      entities: loaded.entities,
+      tracks: loaded.tracks,
+      scripts: loaded.scripts,
+      prefabs: loaded.prefabs,
+    }));
+    setMediaAssets(loaded.mediaAssets);
+    // loadProjectFromDirectory recorded the disk revision, so the next
+    // autosave writes on top of it instead of reporting a conflict.
+    setSaveStatus('saved');
+    setSchemaWarning?.(loaded.schemaWarning || null);
+    precompileAllProjectScripts(loaded.scripts, dirHandle).catch(() => {});
+    return true;
+  }, [setProjectHistoryState]);
+
   // Open & Load an existing Project Folder from Disk via the native picker
   // (used by the in-editor "Open" button, and by the Hub's "Open Folder"
   // action once it has a handle from its own picker call).
@@ -344,18 +375,13 @@ export function useProjectFileActions({
           const changed = await checkProjectJsonForChanges(projectFolderHandle);
           if (!changed || disposed) return;
 
-          const currentStatus = saveStatusRef.current;
-          if (currentStatus === 'saved') {
-            console.info('project.json changed externally; reloading project...');
-            await openProjectFromHandle(projectFolderHandle);
-          } else {
-            const confirmReload = typeof window !== 'undefined' && window.confirm(
-              'project.json was modified externally, but you have unsaved changes in the editor.\n\n' +
-              'Reload from disk and discard your unsaved changes?'
-            );
-            if (confirmReload && !disposed) {
-              await openProjectFromHandle(projectFolderHandle);
-            }
+          // Taken in as one undoable edit (see reloadProjectFromDisk), so the
+          // editor's previous state, unsaved edits included, is one Ctrl+Z away.
+          console.info('project.json changed externally; loading it as an undoable edit...');
+          if (await reloadProjectFromDisk(projectFolderHandle)) {
+            showNotice('Loaded outside changes to project.json. Ctrl+Z puts back what you had.', {
+              durationMs: 4000,
+            });
           }
         } catch (err) {
           console.warn('Failed to handle external project.json update:', err);
@@ -388,11 +414,12 @@ export function useProjectFileActions({
       }
       if (poller) clearInterval(poller);
     };
-  }, [projectFolderHandle, openProjectFromHandle]);
+  }, [projectFolderHandle, reloadProjectFromDisk]);
 
   return {
     handleProjectCreated,
     handleOpenProjectFolder,
     handleOpenRecentProject,
+    reloadProjectFromDisk,
   };
 }

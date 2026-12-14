@@ -38,6 +38,8 @@ import {
   prepareVideoFramesForTime,
 } from '../engine/exportRunner';
 import { createLogger } from '../utils/logger.js';
+import { renderExportAudio } from './exportAudio.js';
+import { measureLoudness } from './loudness.js';
 
 const log = createLogger('bridge');
 
@@ -239,7 +241,15 @@ export async function renderEditorFrame({
   canvas.height = height;
   const ctx = canvas.getContext('2d');
 
-  const pool = createCanvasContainerPool();
+  // Own script instances: never borrow the live preview's (see the pool).
+  const pool = createCanvasContainerPool({ namespace: 'bridge' });
+  // A fresh script instance draws text on its first update: make sure the
+  // project's web fonts are in, or the frame shows fallback glyphs.
+  try {
+    await document.fonts?.ready;
+  } catch {
+    // fonts API unavailable: draw with whatever is loaded
+  }
   // Video clips are drawn from <video> elements held by this provider. Without
   // one, drawExportFrame silently skips every video, so the frame would show
   // only scripts, text and shapes instead of the whole composition.
@@ -292,4 +302,60 @@ export async function renderEditorFrame({
       // Best-effort cleanup
     }
   }
+}
+
+/**
+ * Renders the timeline's mix from `start` for `duration` seconds to
+ * .aibridge/outbox/<id>.wav (the same Rust render the export uses) and
+ * measures it, so an agent can check levels it cannot hear.
+ *
+ * Track Inserts (VST3) are NOT applied here: this is the dry mix, which is
+ * what clip and track volumes control.
+ */
+export async function renderBridgeAudio({
+  projectDir,
+  id,
+  start,
+  duration,
+  entities = [],
+  tracks = [],
+  mediaAssets = [],
+  sampleRate = 48000,
+}) {
+  const fs = await getFs();
+  if (!fs) throw new Error('render_audio needs the desktop app.');
+  if (!isSafeBridgeId(String(id))) throw new Error('Unsafe command id.');
+
+  const rendered = await renderExportAudio({
+    entities,
+    tracks,
+    mediaAssets,
+    exportStartTime: start,
+    exportDuration: duration,
+    sampleRate,
+  });
+  if (!rendered) {
+    throw new Error('Some clips in that range have no file on disk, so the mix cannot be rendered.');
+  }
+
+  const outPath = joinPath(getBridgePaths(projectDir).outbox, `${id}.wav`);
+  try {
+    await fs.copyFile(rendered.path, outPath);
+  } finally {
+    await fs.remove(rendered.path).catch(() => {});
+  }
+
+  let loudness = null;
+  try {
+    loudness = await measureLoudness(outPath);
+  } catch (err) {
+    log.warn('render_audio: loudness measurement failed:', err);
+  }
+
+  return {
+    file: `outbox/${id}.wav`,
+    sampleRate,
+    fx: 'dry (track Inserts not applied)',
+    loudness,
+  };
 }

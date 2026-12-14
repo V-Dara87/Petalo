@@ -193,3 +193,16 @@
 .lanes-surface:active {
   cursor: grabbing;
 }
+/* Auto-duck marker next to a ducked track's name (track.ducking). */
+.track-duck-badge {
+  flex: none;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 13px;
+  letter-spacing: 0.04em;
+  color: #1a1407;
+  background: rgba(251, 191, 36, 0.9);
+}

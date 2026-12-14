@@ -52,7 +52,8 @@ import { toggleWindowMaximize } from './services/windowChrome';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ScriptErrorToast } from './components/shared/ScriptErrorToast';
 import { OPEN_CONSOLE_EVENT } from './engine/scriptConsole';
-import { captureAndExportScreenPng } from './services/frameSnapshot';
+import { captureAndExportScreenPng, captureAndExportThumbnail } from './services/frameSnapshot';
+import { useParentWindowWarning } from './hooks/useParentWindowWarning';
 import './App.css';
 import './app-shell.css';
 import './styles/shared.css';
@@ -291,6 +292,7 @@ export function App() {
     handleApplyProjectJson,
     handleProjectCreated,
     handleOpenProjectFolder, handleOpenRecentProject,
+    reloadProjectFromDisk,
   } = useProjectStore({
     projectFolderHandle,
     setProjectFolderHandle,
@@ -580,12 +582,16 @@ export function App() {
     settings: autosaveSettings,
   });
 
+  // A child clip moved out of its parent's range is silently muted / hidden.
+  useParentWindowWarning(entities, projectFolderHandle?.path ?? null);
+
   // AI Bridge — enables MCP and CLI tools to control playback, select entities,
   // reload scripts, and capture live composited frames through .aibridge IPC.
   useAiBridgeListener({
     projectFolderHandle,
     playbackStoreRef,
     setSelectedEntityId,
+    reloadProjectFromDisk,
     entities: activeEntities,
     tracks,
     scripts,
@@ -602,6 +608,18 @@ export function App() {
     const time = getPlaybackTime?.() ?? 0;
     await captureAndExportScreenPng({
       time,
+      entities: activeEntities,
+      tracks,
+      scripts,
+      resolution,
+      mediaAssets,
+      projectName,
+    });
+  }, [getPlaybackTime, activeEntities, tracks, scripts, resolution, mediaAssets, projectName]);
+
+  const handleExportThumbnail = useCallback(async () => {
+    await captureAndExportThumbnail({
+      time: getPlaybackTime?.() ?? 0,
       entities: activeEntities,
       tracks,
       scripts,
@@ -642,6 +660,7 @@ export function App() {
     setIsSettingsOpen,
     onOpenPackageManager: handleOpenPackageManager,
     onExportFrame: handleExportCurrentFrame,
+    onExportThumbnail: handleExportThumbnail,
   });
  
   // window-controls chrome is environment-dependent but cheap to compute

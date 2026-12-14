@@ -6,6 +6,9 @@ import {
   resolveProjectDir,
   withLock,
 } from './fsutil.js';
+import { recordProjectHistory } from './history.js';
+import { findProjectProblems, newProjectProblems, ProjectValidationError } from './validate.js';
+import { summarizeProjectChange } from './change.js';
 
 export const CURRENT_SCHEMA_VERSION = 1;
 
@@ -183,16 +186,28 @@ export async function saveProject(dir = process.cwd(), project, { expectedRevisi
  * another process makes the cycle retry. If `mutator` throws, nothing is
  * written. Returns whatever `mutator` returns.
  */
-export async function updateProject(dir, mutator, { retries = 4 } = {}) {
+export async function updateProject(dir, mutator, { retries = 4, label = 'edit', history = true, validate = true } = {}) {
   const projectDir = resolveProjectDir(dir);
   const lockKey = path.join(projectDir, 'project.json');
 
   return withLock(lockKey, async () => {
     for (let attempt = 0; ; attempt++) {
+      const before = history ? await fs.readFile(lockKey, 'utf8').catch(() => null) : null;
       const { project, revision } = await loadProject(projectDir);
+      const problemsBefore = validate ? findProjectProblems(project) : null;
       const result = await mutator(project, { projectDir });
+      if (validate) {
+        const added = newProjectProblems(problemsBefore, project);
+        if (added.length > 0) throw new ProjectValidationError(added);
+      }
       try {
         await saveProject(projectDir, project, { expectedRevision: revision });
+        if (before !== null) {
+          // A failed backup must not undo a successful edit: report and go on.
+          await recordProjectHistory(projectDir, before, { label }).catch((err) => {
+            console.error(`Warning: could not keep a history copy of project.json: ${err.message}`);
+          });
+        }
         return result;
       } catch (err) {
         if (err instanceof ProjectConflictError && attempt < retries) continue;
@@ -200,6 +215,23 @@ export async function updateProject(dir, mutator, { retries = 4 } = {}) {
       }
     }
   });
+}
+
+/**
+ * Runs `mutator` on a copy of the project and reports what it would change,
+ * without writing anything (the --dry-run of every edit).
+ * Returns { result, changes, problems }: problems are the ones the edit would add.
+ */
+export async function previewProjectUpdate(dir, mutator) {
+  const { project, projectDir } = await loadProject(dir);
+  const before = structuredClone(project);
+  const problemsBefore = findProjectProblems(project);
+  const result = await mutator(project, { projectDir, dryRun: true });
+  return {
+    result,
+    changes: summarizeProjectChange(before, project),
+    problems: newProjectProblems(problemsBefore, project),
+  };
 }
 
 /**

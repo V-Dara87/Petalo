@@ -18,8 +18,9 @@
  * parent-child / transition strip / silence-cut overlay / export-range dimming
  * / live-recording preview).
  */
+import { clipFadeOf, duckGainAt, duckBreakpoints } from '../../../engine/audioEnvelope.js';
 import { getTickIntervalSeconds } from '../../../utils/timelineLayout.js';
-import { cursorForZone, trimZoneWidth, subtitleStripRect, phraseBox } from '../../../utils/timelineScene.js';
+import { cursorForZone, trimZoneWidth, subtitleStripRect, phraseBox, fadeComponentOf, fadeHandlePositions } from '../../../utils/timelineScene.js';
 import { drawWaveformEnvelope, drawWaveformPlaceholder } from './drawWaveform.js';
 
 /**
@@ -311,6 +312,7 @@ export function drawTimelineScene(ctx, {
       parentIdsOfSelected,
       hover: state.hover,
       silenceCuts: state.silenceCuts,
+      ducking: state.ducking,
       peaksFor: state.peaksFor,
       peaksPending: state.peaksPending,
       // The waveform pass culls its buckets to this visible x range, so a long
@@ -464,6 +466,7 @@ function drawClipCard(ctx, {
   parentIdsOfSelected,
   hover,
   silenceCuts,
+  ducking,
   peaksFor,
   peaksPending,
   view,
@@ -513,8 +516,17 @@ function drawClipCard(ctx, {
   if (waveformBox && wantsWaveform(item)) {
     const envelope = peaksFor ? peaksFor(item) : null;
     if (envelope) {
+      // A deep-zoom tile (frac0..frac1 of the box) is drawn over its part only.
+      const tiled = Number.isFinite(envelope.frac0) && Number.isFinite(envelope.frac1);
+      const box = tiled
+        ? {
+          ...waveformBox,
+          x: waveformBox.x + envelope.frac0 * waveformBox.width,
+          width: (envelope.frac1 - envelope.frac0) * waveformBox.width,
+        }
+        : waveformBox;
       drawWaveformEnvelope(ctx, {
-        ...waveformBox,
+        ...box,
         envelope,
         // The waveform colour is a theme setting (Settings -> Appearance);
         // with no DOM it falls back to the shipped violet ClipItem has always
@@ -540,13 +552,19 @@ function drawClipCard(ctx, {
     }
   }
 
+  // Volume fades (AudioSource fadeIn / fadeOut): the faded-out corner is
+  // shaded and the ramp drawn as a line, as in a DAW.
+  const hasFade = drawClipFades(ctx, { item, x, y, w, h, showHandles: (isSelected || isHovered) && !item.isLocked });
+  // Auto-ducking on this clip's track: where the music dips under the voice.
+  drawDuckLine(ctx, { item, x, y, w, h, entry: ducking?.get?.(item.clip?.trackId), view });
+
   // Text: the title top-left and the duration bottom-right, exactly as the DOM
   // card lays them out (`.clip-content-box` padding 4px 6px, `justify-content:
   // space-between`, title 10px/600 white after a 12px type icon, duration 8px
   // dim at the bottom-right). This used to draw a single
   // "name (12.0s)" line that exists nowhere in the DOM — that concatenation is
   // the card's TOOLTIP, not its label.
-  drawCardText(ctx, { item, theme, category: item.category, x, y, w, h });
+  drawCardText(ctx, { item, theme, category: item.category, x, y, w, h, halo: hasFade });
 
   // Subtitle phrases as editable blocks along the bottom of the card.
   drawSubtitlePhrases(ctx, { item, hover, view, pps });
@@ -695,7 +713,7 @@ function cardBorderFor({ item, isSelected, isHovered, parentIdsOfSelected, theme
  * than the card is cut off instead of overhanging — matching
  * `.clip-title-text`'s overflow:hidden / text-overflow:ellipsis.
  */
-function drawCardText(ctx, { item, theme, category, x, y, w, h }) {
+function drawCardText(ctx, { item, theme, category, x, y, w, h, halo = false }) {
   if (w <= 24 || h < 12) return;
   const title = String(item.clip.name ?? '');
   // `item.duration` only exists on a drag preview (the resolved preview
@@ -707,8 +725,15 @@ function drawCardText(ctx, { item, theme, category, x, y, w, h }) {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
   // 4px top padding + half the 12px icon row.
-  ctx.fillStyle = CARD_TITLE_COLOR;
   ctx.font = '600 10px system-ui, -apple-system, Segoe UI, sans-serif';
+  if (halo) {
+    // A fade ramp runs under the title: a dark outline keeps it readable.
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.strokeText(title, x + 22, y + 10);
+  }
+  ctx.fillStyle = CARD_TITLE_COLOR;
   ctx.fillText(CATEGORY_GLYPH[category] || CATEGORY_GLYPH.prefab, x + 6, y + 10);
   ctx.fillText(title, x + 22, y + 10);
 
@@ -958,6 +983,112 @@ function drawLasso(ctx, { lasso, theme }) {
   ctx.strokeStyle = theme.accentBright;
   ctx.lineWidth = 1;
   ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+  ctx.restore();
+}
+
+/**
+ * Shade a clip's fade-in / fade-out corners (clipFadeOf in audioEnvelope.js:
+ * the sound component's fadeIn / fadeOut, scaled to fit the clip).
+ */
+function drawClipFades(ctx, { item, x, y, w, h, showHandles }) {
+  const clip = item.clip;
+  const comp = fadeComponentOf(clip);
+  const fade = comp && clip.duration > 0 && w >= 4 ? clipFadeOf(clip, comp) : null;
+  if (fade) {
+    const inW = (fade.fadeIn / clip.duration) * w;
+    const outW = (fade.fadeOut / clip.duration) * w;
+    ctx.save();
+    // Light shade and a soft line: the title is drawn on top with a halo
+    // (drawCardText), so the ramp never makes it unreadable.
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 1;
+    if (inW >= 1) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + inW, y);
+      ctx.lineTo(x, y + h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x, y + h);
+      ctx.lineTo(x + inW, y);
+      ctx.stroke();
+    }
+    if (outW >= 1) {
+      const ex = x + w;
+      ctx.beginPath();
+      ctx.moveTo(ex, y);
+      ctx.lineTo(ex - outW, y);
+      ctx.lineTo(ex, y + h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(ex - outW, y);
+      ctx.lineTo(ex, y + h);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (showHandles && comp) {
+    // Drag targets (fadeHandlePositions: same spot the hit test uses): small
+    // tabs hanging from the card's top edge, above the title row.
+    const handles = fadeHandlePositions(item);
+    if (handles) {
+      ctx.fillStyle = '#ffffff';
+      for (const hx of [handles.inX, handles.outX]) {
+        ctx.beginPath();
+        ctx.moveTo(Math.round(hx) - 4, handles.y);
+        ctx.lineTo(Math.round(hx) + 4, handles.y);
+        ctx.lineTo(Math.round(hx), handles.y + 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+  return Boolean(fade);
+}
+
+/**
+ * The volume a ducked track plays at across this clip (audioEnvelope.js),
+ * as an amber line in the lower half of the card: at the top of that band
+ * is full volume, a dip is where the music goes down under the voice.
+ */
+function drawDuckLine(ctx, { item, x, y, w, h, entry, view }) {
+  const clip = item.clip;
+  if (!entry || !fadeComponentOf(clip) || !(clip.duration > 0) || w < 8 || h < 16) return;
+  const start = clip.startTime;
+  const end = start + clip.duration;
+  const toX = (t) => x + ((t - start) / clip.duration) * w;
+  let t0 = start;
+  let t1 = end;
+  if (view && Number.isFinite(view.scrollLeft)) {
+    t0 = Math.max(start, start + ((view.scrollLeft - x) / w) * clip.duration);
+    t1 = Math.min(end, start + ((view.scrollLeft + view.width - x) / w) * clip.duration);
+    if (!(t1 > t0)) return;
+  }
+  const times = [t0, t1];
+  for (const t of duckBreakpoints(entry.duck, entry.windows)) if (t > t0 && t < t1) times.push(t);
+  times.sort((a, b) => a - b);
+  const top = y + h * 0.4;
+  const bottom = y + h - 7;
+  const points = times.map((t) => [toX(t), top + (1 - duckGainAt(entry.duck, entry.windows, t)) * (bottom - top)]);
+  ctx.save();
+  // Amber tint over the volume taken away (between full volume and the
+  // line), so a long duck reads as "quieter here", not as a border.
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+  ctx.beginPath();
+  ctx.moveTo(points[0][0], top);
+  for (const [px, py] of points) ctx.lineTo(px, py);
+  ctx.lineTo(points[points.length - 1][0], top);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(251, 191, 36, 0.95)';
+  ctx.lineWidth = 1.25;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  points.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+  ctx.stroke();
   ctx.restore();
 }
 

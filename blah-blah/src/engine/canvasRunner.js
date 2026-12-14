@@ -112,6 +112,13 @@ const failedConstructors = new Map();
  
 const mountKeyFor = (entityId, scriptId = '') => `${entityId}::${scriptId || ''}`;
 
+/**
+ * Entity ids starting with this belong to an export / bridge-frame pool
+ * (`@<namespace>:<entityId>`), not to the live preview: the preview's prune
+ * leaves them alone and the pool unmounts them itself.
+ */
+export const SCRIPT_MOUNT_NAMESPACE_PREFIX = '@';
+
 // ─── Worker execution for canvas scripts ────────────────────────────────────
 //
 // Canvas scripts are pure per-frame drawing, so they run in a module Worker
@@ -694,6 +701,9 @@ export function unmountCanvasComponent(entityId, scriptId = '') {
 export function pruneCanvasComponents(activeMountKeys) {
   const activeSet = new Set(activeMountKeys);
   for (const [mountKey, mounted] of mountedInstances) {
+    // Instances mounted by an export or a bridge frame (namespaced ids, see
+    // createCanvasContainerPool) belong to that pool, which releases them.
+    if (String(mounted.entityId || '').startsWith(SCRIPT_MOUNT_NAMESPACE_PREFIX)) continue;
     if (!activeSet.has(mountKey)) {
       // The record carries its own ids, so nothing has to be reconstructed by
       // splitting the key back apart.

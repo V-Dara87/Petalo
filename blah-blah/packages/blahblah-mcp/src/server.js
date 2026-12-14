@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import {
   initProject,
   loadProject,
-  updateProject,
+  updateProject as updateProjectFile,
   inspectProject,
   listTracks,
   addTrack,
@@ -49,7 +49,67 @@ import {
   clearSubtitles,
   analyzeAudioSpeechSpans,
   snapSubtitlesToAudio,
+  rippleInsert,
+  rippleClose,
+  findChildrenOutsideParent,
+  detachChildren,
+  listProjectHistory,
+  readProjectSnapshot,
+  subtitlesToSrt,
+  buildChapters,
+  markChapter,
+  planClipSilenceCut,
+  cutClipSilence,
+  setClipFade,
+  setTrackDucking,
+  requestEditorFramePng,
+  writeThumbnailJpeg,
+  previewProjectUpdate,
+  formatProjectChange,
+  createCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint,
+  runReview,
+  addLesson,
+  listLessons,
+  listLibrarySkills,
+  libraryStatus,
+  readCatalog,
+  importLibraryScript,
+  promoteScript,
+  analyzeStyle,
+  readStyle,
+  listStyles,
+  updateStyleLook,
+  measureStyle,
+  compareToStyle,
+  LOOK_FIELDS,
+  loadPreferences,
 } from '../../blahblah-core/src/index.js';
+
+// Every edit keeps the project.json it replaced in .blahblah-history/, labelled
+// with the tool that made it (see handleToolCall).
+let currentEditLabel = 'mcp edit';
+// dryRun: the edit runs on a copy and the tool reports what it would change.
+class McpDryRun extends Error {
+  constructor(preview) {
+    super('dry run');
+    this.preview = preview;
+  }
+}
+let currentDryRun = false;
+// The first edit of each project in a server session takes a Checkpoint, so
+// the whole session can be undone with blahblah_checkpoint_restore.
+const sessionCheckpoints = new Map();
+const updateProject = async (dir, mutator, options = {}) => {
+  if (currentDryRun) throw new McpDryRun(await previewProjectUpdate(dir, mutator));
+  const key = path.resolve(dir);
+  if (!sessionCheckpoints.has(key)) {
+    const cp = await createCheckpoint(dir, { label: 'mcp session start' }).catch(() => null);
+    sessionCheckpoints.set(key, cp?.name ?? null);
+  }
+  return updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
+};
 
 const SERVER_VERSION = '0.2.0';
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -355,6 +415,10 @@ export const TOOLS = [
           type: 'number',
           description: 'Wait timeout in ms for open editor. Default 500.',
         },
+        maxSize: {
+          type: 'number',
+          description: 'Editor frames only: long side in px. Default 1280; 0 = the project resolution (e.g. for thumbnails); max 4096.',
+        },
       },
       required: ['dir', 'time'],
     },
@@ -378,14 +442,14 @@ export const TOOLS = [
   {
     name: 'blahblah_live_control',
     description:
-      'Queues a command (seek, reload, select, play, pause) for a running BlahBlah editor. The result says whether an editor actually received it ("delivered") or whether it is only queued; set waitMs to wait for the editor to answer.',
+      'Queues a command (seek, reload, select, play, pause, reload_project) for a running BlahBlah editor. The result says whether an editor actually received it ("delivered") or whether it is only queued; set waitMs to wait for the editor to answer.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
         dir: DIR,
-        command: { type: 'string', enum: ['seek', 'reload', 'select', 'play', 'pause'] },
-        arg: { description: 'seek: time in seconds. select: entity id or name.' },
+        command: { type: 'string', enum: ['seek', 'reload', 'select', 'play', 'pause', 'reload_project'] },
+        arg: { description: 'seek: time in seconds. select: entity id or name. reload_project: none (makes the editor load project.json now, as one undoable step).' },
         waitMs: { type: 'number', description: 'Wait up to this many ms (max 30000) for the editor to answer. Default 0.' },
       },
       required: ['dir', 'command'],
@@ -513,7 +577,353 @@ export const TOOLS = [
       required: ['dir', 'entityId', 'file'],
     },
   },
+  {
+    name: 'blahblah_render_audio',
+    description:
+      'Renders the timeline mix from `start` for `duration` seconds in the open editor (the same Rust render the export uses, without track Inserts) and measures it: integrated loudness (LUFS), true peak and loudness range. Use it to check levels you cannot hear; YouTube plays at about -14 LUFS. Needs the project open in BlahBlah.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        start: { type: 'number', description: 'Start time in seconds' },
+        duration: { type: 'number', description: 'Length in seconds (max 900)' },
+      },
+      required: ['dir', 'start', 'duration'],
+    },
+  },
+  {
+    name: 'blahblah_timeline_ripple_insert',
+    description:
+      'Opens a gap of `amount` seconds at `at`: every clip starting at or after `at` moves right (children move with their parent). Clips running across `at` are not moved or split; they are listed as `straddling`.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        at: { type: 'number' },
+        amount: { type: 'number' },
+        trackIds: { type: 'array', items: { type: 'string' }, description: 'Only these tracks (default: all)' },
+      },
+      required: ['dir', 'at', 'amount'],
+    },
+  },
+  {
+    name: 'blahblah_timeline_ripple_close',
+    description:
+      'Removes the stretch [start, end) and pulls later clips left by (end - start). Refuses (listing them) when clips are inside the stretch, unless removeInside is true, which deletes clips lying entirely inside it.',
+    annotations: DESTRUCTIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        start: { type: 'number' },
+        end: { type: 'number' },
+        trackIds: { type: 'array', items: { type: 'string' } },
+        removeInside: { type: 'boolean' },
+      },
+      required: ['dir', 'start', 'end'],
+    },
+  },
+  {
+    name: 'blahblah_render_thumbnail',
+    description:
+      'Makes a YouTube thumbnail from the frame at time: the real frame from the open BlahBlah editor, cropped to fill 1280x720, saved as JPG under 2 MB. Compose it on the timeline first (e.g. a title clip over a still). Needs the app open on this project.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        time: { type: 'number', minimum: 0 },
+        outFile: { type: 'string', description: '.jpg path inside the project folder (default thumbnail.jpg)' },
+      },
+      required: ['dir', 'time'],
+    },
+  },
+  {
+    name: 'blahblah_audio_fade',
+    description:
+      'Sets a clip\'s volume fade in / fade out in seconds from its edges (0 removes). A video whose sound is a linked audio clip gets the fade on that audio clip. Heard in the preview and the export.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        clipId: { type: 'string' },
+        fadeIn: { type: 'number', minimum: 0 },
+        fadeOut: { type: 'number', minimum: 0 },
+      },
+      required: ['dir', 'clipId'],
+    },
+  },
+  {
+    name: 'blahblah_audio_duck',
+    description:
+      'Auto-ducking: the track (e.g. music) gets amountDb quieter while any clip on the under tracks (e.g. the voice) sounds, ramping down attack seconds before and back up release seconds after. off: true removes it.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        trackId: { type: 'string', description: 'The track to lower (music)' },
+        under: { type: 'array', items: { type: 'string' }, description: 'Track ids that trigger it (voice)' },
+        amountDb: { type: 'number', description: 'Default -12' },
+        attack: { type: 'number', description: 'Seconds, default 0.25' },
+        release: { type: 'number', description: 'Seconds, default 0.6' },
+        off: { type: 'boolean' },
+      },
+      required: ['dir', 'trackId'],
+    },
+  },
+  {
+    name: 'blahblah_timeline_cut_silence',
+    description:
+      'Cuts the pauses out of a voice or video clip: measures silences in its media with ffmpeg, keeps the spoken pieces (with a little padding), closes the gaps and moves later clips left. Linked child clips and subtitle clips inside it are cut with it. dryRun: true only reports what would be cut. Returns overlapping: clips on other tracks that play during the cut clip and did not move.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        clipId: { type: 'string' },
+        noiseDb: { type: 'number', description: 'Quieter than this is silence (default -35)' },
+        minSilence: { type: 'number', description: 'Shortest pause to cut, seconds (default 0.4)' },
+        pad: { type: 'number', description: 'Silence kept before and after each piece, seconds (default 0.1)' },
+        minKeep: { type: 'number', description: 'Shorter kept pieces are dropped, seconds (default 0.15)' },
+        ripple: { type: 'boolean', description: 'Close the gaps (default true)' },
+        trackIds: { type: 'array', items: { type: 'string' }, description: 'Tracks whose later clips move (default: all)' },
+        dryRun: { type: 'boolean' },
+      },
+      required: ['dir', 'clipId'],
+    },
+  },
+  {
+    name: 'blahblah_timeline_check',
+    description:
+      'Finds child clips that are outside their parent clip (they are silent / invisible outside the parent). With fix: true, detaches the ones entirely outside so they play on their own.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, fix: { type: 'boolean' } },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_subtitle_export',
+    description:
+      'Returns the project subtitles as SubRip (.srt) text on the project timeline (ready to upload to YouTube or translate). Optionally writes it to outFile inside the project folder.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        entityId: { type: 'string', description: 'One subtitle clip (default: all)' },
+        outFile: { type: 'string', description: 'Optional .srt path inside the project folder' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_chapters',
+    description:
+      'Builds YouTube chapter lines ("0:00 Intro") from clips marked as chapters (blahblah_chapter_mark) and/or the clips of the given scripts (e.g. a section title card), titled by their title/text prop. Follows YouTube rules (start at 0:00, >= 10 s each) and returns warnings.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        fromScripts: { type: 'array', items: { type: 'string' } },
+        ids: { type: 'array', items: { type: 'string' } },
+        intro: { type: 'string', description: 'Title for 0:00 when no chapter starts there (default "Intro")' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_chapter_mark',
+    description: 'Marks a clip as the start of a chapter with a title (empty title unmarks).',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, clip: { type: 'string', description: 'Clip id or name' }, title: { type: 'string' } },
+      required: ['dir', 'clip', 'title'],
+    },
+  },
+  {
+    name: 'blahblah_history_list',
+    description:
+      'Lists the project.json backups kept before every CLI/MCP edit (.blahblah-history/), newest first, with the edit that replaced each.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_history_restore',
+    description:
+      'Restores project.json from a history snapshot (file name from blahblah_history_list). The version it replaces is kept in history too. The open editor loads it as one undoable step.',
+    annotations: DESTRUCTIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, file: { type: 'string' } },
+      required: ['dir', 'file'],
+    },
+  },
+  {
+    name: 'blahblah_checkpoint_create',
+    description:
+      'Saves a Checkpoint (project.json + the project Scripts) before an editing session, so the whole session can be undone in one step. The first edit of a project in this server session takes one automatically.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, label: { type: 'string', description: 'What you are about to do' } },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_checkpoint_list',
+    description: 'Lists Checkpoints, newest first.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_checkpoint_restore',
+    description:
+      'Undoes everything since a Checkpoint (name from blahblah_checkpoint_list, or "latest"): project.json and changed Scripts go back. Without confirm: true it only reports what would be undone; show that to the user first.',
+    annotations: DESTRUCTIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, name: { type: 'string' }, confirm: { type: 'boolean' } },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_review',
+    description:
+      'Quality Check. With video (an exported file): loudness vs -14 LUFS, true peak, long pauses, black frames, and a contact sheet image of frames. Always: subtitle length/speed and clip structure. With reference: a contact sheet of the Reference too. Writes REPORT.md; look at the sheet images before saying the edit is done. Run it after big edits and at the end.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        video: { type: 'string', description: 'Exported video, relative to the project or absolute' },
+        reference: { type: 'string', description: 'Reference video or image to compare with' },
+        every: { type: 'number', minimum: 0.5, description: 'Seconds between contact-sheet frames (default 10)' },
+        targetLufs: { type: 'number' },
+        subtitleMaxChars: { type: 'number' },
+        style: { type: 'string', description: 'Style Profile name: also compare cut tempo and pacing with it (needs video)' },
+      },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_lesson_add',
+    description:
+      'Records a Lesson: a correction from the user that should apply from the start next time. Use after fixing a Note when the same fix would apply to the next video (scope "library"), or to this video only (scope "project"). key/value make it a preferred value the CLI uses as its default (e.g. cut-silence.noise-db = -40). Tell the user which Lessons you recorded.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        text: { type: 'string', description: 'What to do differently, one sentence' },
+        key: { type: 'string' },
+        value: { type: ['number', 'string', 'boolean'] },
+        skill: { type: 'string', description: 'The Skill this Lesson belongs to, if any' },
+        scope: { type: 'string', enum: ['library', 'project'] },
+      },
+      required: ['dir', 'text'],
+    },
+  },
+  {
+    name: 'blahblah_lesson_list',
+    description: 'Lists every Lesson that applies to the project (Library ones, then the project\'s own, which win). Read them at the start of a session: they override Skill steps.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_library_skills',
+    description: 'Lists the Skills in the user\'s Library and any proposed Library changes still waiting for the user\'s yes.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'blahblah_catalog',
+    description:
+      'The Script Catalog: reusable Scripts in the user\'s Library (description, props, sample image path) and the Scripts this project already has. Check it before writing a new Script, and reuse one that fits.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_catalog_import',
+    description: 'Copies a Library Script into the project\'s scripts/ folder so clips can use it.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, name: { type: 'string' }, force: { type: 'boolean' } },
+      required: ['dir', 'name'],
+    },
+  },
+  {
+    name: 'blahblah_script_promote',
+    description:
+      'Proposes a project Script for the Library (other videos can reuse it), with a description and a sample frame from the open app. It stays a proposal until the user says yes; then the user (or you, after their yes) runs library accept.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        name: { type: 'string' },
+        description: { type: 'string', description: 'What it shows and when to use it' },
+        time: { type: 'number', description: 'Timeline time for the sample frame (default: middle of its first clip)' },
+        force: { type: 'boolean' },
+      },
+      required: ['dir', 'name', 'description'],
+    },
+  },
+  {
+    name: 'blahblah_style_analyze',
+    description:
+      'Makes a Style Profile from Reference videos (local files the user gave): measures cut tempo, loudness and voice pacing, and saves a contact sheet, waveform and frames to study. The References are only analysed, never copied. Then look at the frames and fill the look with blahblah_style_set. A proposal until the user accepts it (library accept).',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Base folder for relative file paths (usually the project)' },
+        name: { type: 'string' },
+        files: { type: 'array', items: { type: 'string' }, minItems: 1 },
+        frames: { type: 'number', minimum: 1, maximum: 24 },
+      },
+      required: ['name', 'files'],
+    },
+  },
+  {
+    name: 'blahblah_style_set',
+    description: `Fills the part of a Style Profile you judge by eye. look fields: ${Object.keys(LOOK_FIELDS).join(', ')} (text or an object each; empty string clears). rules: short sentences an edit in this style follows (replaces the list).`,
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        look: { type: 'object' },
+        rules: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'blahblah_style_show',
+    description: 'One Style Profile (numbers, look, rules, study frame paths), or the list of profiles when name is left out.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+  },
 ];
+
+// Every tool that removes or replaces work can first be run with dryRun: true.
+for (const tool of TOOLS) {
+  if (tool.annotations === DESTRUCTIVE && tool.name !== 'blahblah_checkpoint_restore') {
+    tool.inputSchema.properties.dryRun = {
+      type: 'boolean',
+      description: 'Only report what would change; save nothing.',
+    };
+  }
+}
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -581,8 +991,237 @@ export async function handleToolCall(name, args = {}) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
     throw new Error('Tool arguments must be an object.');
   }
+  currentEditLabel = name.replace(/^blahblah_/, '');
+  currentDryRun = args.dryRun === true;
+  try {
+    return await runTool(name, args);
+  } catch (err) {
+    if (!(err instanceof McpDryRun)) throw err;
+    const { changes, problems } = err.preview;
+    return { dryRun: true, wouldChange: formatProjectChange(changes), changes, problems };
+  } finally {
+    currentDryRun = false;
+  }
+}
 
+async function runTool(name, args) {
   switch (name) {
+    case 'blahblah_checkpoint_create': {
+      const dir = requireDir(args);
+      return await createCheckpoint(dir, { label: args.label || 'checkpoint' });
+    }
+    case 'blahblah_checkpoint_list': {
+      return { checkpoints: await listCheckpoints(requireDir(args)) };
+    }
+    case 'blahblah_checkpoint_restore': {
+      const dir = requireDir(args);
+      const res = await restoreCheckpoint(dir, args.name || 'latest', { dryRun: args.confirm !== true });
+      return { ...res, summary: formatProjectChange(res.changes) };
+    }
+    case 'blahblah_lesson_add': {
+      const dir = requireDir(args);
+      return await addLesson({
+        text: args.text,
+        key: args.key,
+        value: args.value,
+        skill: args.skill,
+        scope: args.scope === 'project' ? 'project' : 'library',
+        projectDir: dir,
+        from: path.basename(dir),
+      });
+    }
+    case 'blahblah_lesson_list': {
+      return await listLessons({ projectDir: requireDir(args) });
+    }
+    case 'blahblah_library_skills': {
+      const skills = await listLibrarySkills();
+      const { changes } = await libraryStatus();
+      return { skills, proposedChanges: changes };
+    }
+    case 'blahblah_catalog': {
+      return await readCatalog({ projectDir: requireDir(args) });
+    }
+    case 'blahblah_catalog_import': {
+      return await importLibraryScript(requireDir(args), args.name, { force: args.force === true });
+    }
+    case 'blahblah_script_promote': {
+      return await promoteScript(requireDir(args), args.name, {
+        description: args.description,
+        time: args.time,
+        force: args.force === true,
+      });
+    }
+    case 'blahblah_style_analyze': {
+      const base = args.dir ? resolveProjectDir(args.dir) : process.cwd();
+      const files = (args.files || []).map((f) => assertAllowedPath(path.resolve(base, String(f))));
+      const { dir, style } = await analyzeStyle({ name: args.name, files, frames: args.frames });
+      return { dir, style };
+    }
+    case 'blahblah_style_set': {
+      return await updateStyleLook(args.name, { look: args.look || {}, rules: args.rules });
+    }
+    case 'blahblah_style_show': {
+      return args.name ? await readStyle(args.name) : { styles: await listStyles() };
+    }
+    case 'blahblah_review': {
+      const dir = requireDir(args);
+      // Lessons' review.* preferences first, then the arguments.
+      const prefs = await loadPreferences({ projectDir: dir });
+      const limits = {};
+      for (const [key, limit] of [['review.target-lufs', 'targetLufs'], ['review.long-pause', 'longPauseSeconds'], ['review.subtitle-max-chars', 'subtitleMaxUnits'], ['review.subtitle-max-rate', 'subtitleMaxUnitsPerSecond']]) {
+        const v = prefs.num(key, undefined);
+        if (v !== undefined) limits[limit] = v;
+      }
+      if (args.targetLufs !== undefined) limits.targetLufs = Number(args.targetLufs);
+      if (args.subtitleMaxChars !== undefined) limits.subtitleMaxUnits = Number(args.subtitleMaxChars);
+      const style = args.style ? await readStyle(args.style) : null;
+      const report = await runReview(dir, {
+        video: args.video,
+        reference: args.reference,
+        every: args.every !== undefined ? Number(args.every) : 10,
+        limits,
+        extend: style ? async (r) => {
+          if (!r.video) return;
+          const own = await measureStyle(r.video.path);
+          r.issues.push(...compareToStyle(own, style));
+        } : undefined,
+      });
+      const { pauses, black, ...rest } = report;
+      return rest;
+    }
+    case 'blahblah_render_audio': {
+      const dir = requireDir(args);
+      const start = numberOr(args.start, 0, 'start');
+      const duration = numberOr(args.duration, NaN, 'duration');
+      const payload = validateBridgeCommand({ type: 'render_audio', arg: { start, duration } });
+      const sent = await sendFileCommand(dir, payload);
+      const result = await waitForResult(dir, sent.id, { timeoutMs: Math.max(20000, duration * 2000), intervalMs: 50 });
+      if (!result) throw new Error('The editor did not answer. Open this project in BlahBlah and try again.');
+      if (!result.ok) throw new Error(result.error || 'The editor could not render the audio.');
+      return {
+        file: path.join(dir, '.aibridge', 'outbox', `${sent.id}.wav`),
+        start,
+        duration,
+        loudness: result.loudness,
+        fx: result.fx,
+        note: 'YouTube plays at about -14 LUFS; keep the true peak at or below -1 dBFS.',
+      };
+    }
+    case 'blahblah_timeline_ripple_insert': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        rippleInsert(project, { at: args.at, amount: args.amount, trackIds: args.trackIds || null })
+      );
+    }
+    case 'blahblah_timeline_ripple_close': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        rippleClose(project, {
+          start: args.start,
+          end: args.end,
+          trackIds: args.trackIds || null,
+          removeInside: args.removeInside === true,
+        })
+      );
+    }
+    case 'blahblah_render_thumbnail': {
+      const dir = requireDir(args);
+      const out = resolveOutFile(dir, args.outFile || 'thumbnail.jpg', ['.jpg', '.jpeg']);
+      const png = await requestEditorFramePng(dir, { time: args.time, maxSize: 0 });
+      if (!png) throw new Error('The editor did not answer. Open this project in BlahBlah and try again.');
+      return { time: args.time, ...(await writeThumbnailJpeg(png, out)) };
+    }
+    case 'blahblah_audio_fade': {
+      const dir = requireDir(args);
+      const clips = await updateProject(dir, (p) =>
+        setClipFade(p, { id: args.clipId, fadeIn: args.fadeIn, fadeOut: args.fadeOut })
+      );
+      return { clips };
+    }
+    case 'blahblah_audio_duck': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (p) =>
+        setTrackDucking(p, {
+          trackId: args.trackId,
+          under: args.under,
+          amountDb: args.amountDb,
+          attack: args.attack,
+          release: args.release,
+          off: args.off === true,
+        })
+      );
+    }
+    case 'blahblah_timeline_cut_silence': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const plan = await planClipSilenceCut(dir, project, {
+        clipId: args.clipId,
+        noiseDb: args.noiseDb ?? -35,
+        minSilence: args.minSilence ?? 0.4,
+        pad: args.pad ?? 0.1,
+        minKeep: args.minKeep ?? 0.15,
+      });
+      if (args.dryRun === true) return plan;
+      const res = await updateProject(dir, (p) =>
+        cutClipSilence(p, {
+          clipId: args.clipId,
+          kept: plan.kept,
+          ripple: args.ripple !== false,
+          trackIds: Array.isArray(args.trackIds) && args.trackIds.length > 0 ? args.trackIds : null,
+        })
+      );
+      return { ...plan, ...res };
+    }
+    case 'blahblah_timeline_check': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const problems = findChildrenOutsideParent(project);
+      if (args.fix === true && problems.length > 0) {
+        const res = await updateProject(dir, (p) =>
+          detachChildren(p, problems.filter((x) => x.problem !== 'partly-outside').map((x) => x.id))
+        );
+        return { problems, ...res };
+      }
+      return { problems };
+    }
+    case 'blahblah_subtitle_export': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const srt = subtitlesToSrt(project, { entityId: args.entityId });
+      let srtFile = null;
+      if (args.outFile) {
+        srtFile = resolveOutFile(dir, args.outFile, ['.srt']);
+        await atomicWriteFile(srtFile, srt);
+      }
+      return { srt, srtFile };
+    }
+    case 'blahblah_chapters': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      return buildChapters(project, {
+        fromScripts: Array.isArray(args.fromScripts) ? args.fromScripts : [],
+        ids: Array.isArray(args.ids) ? args.ids : [],
+        intro: typeof args.intro === 'string' && args.intro ? args.intro : 'Intro',
+      });
+    }
+    case 'blahblah_chapter_mark': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) => markChapter(project, args.clip, args.title));
+    }
+    case 'blahblah_history_list': {
+      const dir = requireDir(args);
+      return await listProjectHistory(dir);
+    }
+    case 'blahblah_history_restore': {
+      const dir = requireDir(args);
+      const snapshot = JSON.parse(await readProjectSnapshot(dir, args.file));
+      currentEditLabel = `restore ${args.file}`;
+      await updateProject(dir, (project) => {
+        for (const key of Object.keys(project)) delete project[key];
+        Object.assign(project, snapshot);
+      });
+      return { restored: args.file };
+    }
     case 'blahblah_project_init': {
       const dir = requireDir(args);
       return await initProject({
@@ -787,7 +1426,7 @@ export async function handleToolCall(name, args = {}) {
         try {
           const payload = validateBridgeCommand({
             type: 'render_frame',
-            arg: { time, format: 'png' },
+            arg: { time, format: 'png', ...(args.maxSize !== undefined ? { maxSize: args.maxSize } : {}) },
           });
           const sent = await sendFileCommand(dir, payload);
           const port = Number(process.env.BLAHBLAH_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
@@ -799,7 +1438,7 @@ export async function handleToolCall(name, args = {}) {
             if (!pngBase64) {
               const pngPath = path.resolve(dir, '.aibridge', 'outbox', `${sent.id}.png`);
               try {
-                const buf = await fs.promises.readFile(pngPath);
+                const buf = await fs.readFile(pngPath);
                 pngBase64 = buf.toString('base64');
               } catch {
                 // unreadable

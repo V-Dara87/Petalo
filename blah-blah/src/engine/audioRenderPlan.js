@@ -17,6 +17,16 @@
 
 import { resolveTransitionAudioForEntity } from './renderPipeline.js';
 import { resolveEffectiveVolume, findEntityTrack } from '../utils/trackAudio.js';
+import {
+  clipFadeOf,
+  fadeGainAt,
+  fadeBreakpoints,
+  duckingOf,
+  mergeDuckWindows,
+  duckGainAt,
+  duckBreakpoints,
+  envelopePoints,
+} from './audioEnvelope.js';
 
 export const RENDER_PLAN_VERSION = 1;
 
@@ -154,6 +164,53 @@ export function collectAudioSources({ entities, exportStartTime, exportDuration,
   return sources;
 }
 
+/** The component a clip's sound comes from, as collectAudioSources picks it. */
+function soundComponent(entity) {
+  const audioComp = entity.components?.find((c) => c.type === 'AudioSource');
+  if (audioComp && (audioComp.src || entity.src) && (audioComp.volume ?? 1) > 0) return audioComp;
+  const videoComp = entity.components?.find((c) => c.type === 'VideoRenderer');
+  if (videoComp && videoComp.src && (videoComp.volume ?? 0) > 0) return videoComp;
+  return null;
+}
+
+/**
+ * Ducking for every track that has it: trackId -> { duck, windows }, where
+ * windows are the merged times any clip on the duck's `by` tracks sounds
+ * (same audibility rules as the mix: hidden, locked, muted or outside its
+ * parent means silent, so it does not duck).
+ */
+export function computeDuckingByTrack(entities, tracks = []) {
+  const out = new Map();
+  const ducked = (tracks || []).map((t) => [t, duckingOf(t)]).filter(([, d]) => d);
+  if (ducked.length === 0) return out;
+  const entityMap = new Map((entities || []).map((e) => [e.id, e]));
+  const trackMap = new Map((tracks || []).map((t) => [t.id, t]));
+  const windowsByTrack = new Map();
+  for (const entity of entities || []) {
+    if (!soundComponent(entity)) continue;
+    const track = findEntityTrack(entity, tracks);
+    if (!track || resolveEffectiveVolume(1, track, tracks) <= 0) continue;
+    const window = resolveAudibleWindow(entity, entityMap, trackMap, new Map());
+    if (!window) continue;
+    if (!windowsByTrack.has(track.id)) windowsByTrack.set(track.id, []);
+    windowsByTrack.get(track.id).push(window);
+  }
+  for (const [track, duck] of ducked) {
+    const windows = mergeDuckWindows(duck.by.flatMap((id) => windowsByTrack.get(id) || []), duck);
+    if (windows.length > 0) out.set(track.id, { duck, windows });
+  }
+  return out;
+}
+
+/**
+ * The fade + ducking multiplier (0..1) of a clip at timeline time t, for the
+ * preview. `ducking` is computeDuckingByTrack's map.
+ */
+export function clipEnvelopeGainAt(entity, comp, trackId, ducking, t) {
+  const d = trackId ? ducking?.get(trackId) : null;
+  return fadeGainAt(clipFadeOf(entity, comp), t) * (d ? duckGainAt(d.duck, d.windows, t) : 1);
+}
+
 /**
  * The ffmpeg decode window for an item, rounded exactly as the Tauri decode
  * in exportRunner.js rounds it (floor/ceil to the millisecond), so both
@@ -205,6 +262,7 @@ export function buildAudioRenderPlan({
   skipTrackIds = null,
 }) {
   const sources = collectAudioSources({ entities, exportStartTime, exportDuration, tracks, transitionAudioWindows, skipTrackIds });
+  const ducking = computeDuckingByTrack(entities, tracks);
   const entityById = new Map((entities || []).map((e) => [e.id, e]));
   const items = [];
 
@@ -232,6 +290,22 @@ export function buildAudioRenderPlan({
     const playDuration = (clipEnd - clipStart) * speed;
     if (!(playDuration > 0)) continue;
 
+    // Fades and ducking ride on top of the volume (and of a crossfade).
+    const fade = clipFadeOf(entity, comp);
+    const duckEntry = track ? ducking.get(track.id) : null;
+    const envelopeAt = (t) => fadeGainAt(fade, t) * (duckEntry ? duckGainAt(duckEntry.duck, duckEntry.windows, t) : 1);
+    let gain = null;
+    if (gainAt) {
+      gain = gainPointsFor((t) => gainAt(t) * envelopeAt(t), volume, clipStart, clipEnd);
+    } else if (fade || duckEntry) {
+      const breakpoints = [
+        ...fadeBreakpoints(fade),
+        ...(duckEntry ? duckBreakpoints(duckEntry.duck, duckEntry.windows) : []),
+      ];
+      gain = envelopePoints((t) => volume * envelopeAt(t), breakpoints, clipStart, clipEnd);
+      if (gain.every(([, g]) => Math.abs(g - volume) < 1e-9)) gain = null;
+    }
+
     items.push({
       name: entity.name || entity.id,
       entityId: entity.id,
@@ -246,7 +320,7 @@ export function buildAudioRenderPlan({
       clipEnd,
       speed,
       volume,
-      gain: gainAt ? gainPointsFor(gainAt, volume, clipStart, clipEnd) : null,
+      gain,
     });
   }
 
@@ -258,6 +332,8 @@ export function buildAudioRenderPlan({
     frames: Math.max(1, Math.ceil(exportDuration * sampleRate)),
     items,
     unresolved: items.filter((item) => !item.sourcePath).map((item) => ({ name: item.name, src: item.src })),
+    // JS-only (not serialized): withWetBounces ducks a bounced track with it.
+    ducking,
   };
 }
 
@@ -282,6 +358,18 @@ export function withWetBounces(plan, bounces, trackGain) {
     const whenInMix = Math.max(0, relativeStart);
     if (whenInMix >= exportDuration) continue;
     const playDuration = exportDuration - whenInMix;
+    // A ducked track is ducked after its Insert Chain, like a fader move.
+    const duckEntry = plan.ducking?.get(bounce.trackId);
+    const clipStart = exportStartTime + whenInMix;
+    const clipEnd = exportStartTime + exportDuration;
+    const gain = duckEntry
+      ? envelopePoints(
+        (t) => volume * duckGainAt(duckEntry.duck, duckEntry.windows, t),
+        duckBreakpoints(duckEntry.duck, duckEntry.windows),
+        clipStart,
+        clipEnd,
+      )
+      : null;
     items.push({
       name: `Insert Chain (${bounce.trackId})`,
       entityId: null,
@@ -292,11 +380,11 @@ export function withWetBounces(plan, bounces, trackGain) {
       sourceOffset,
       playDuration,
       whenInMix,
-      clipStart: exportStartTime + whenInMix,
-      clipEnd: exportStartTime + exportDuration,
+      clipStart,
+      clipEnd,
       speed: 1,
       volume,
-      gain: null,
+      gain,
     });
   }
   return { ...plan, items };

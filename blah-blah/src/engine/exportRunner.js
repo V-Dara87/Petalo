@@ -30,7 +30,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { getCompiledReactComponent, detectScriptKind } from './scriptRunner.js';
-import { updateCanvasComponent, unmountCanvasComponent } from './canvasRunner.js';
+import { updateCanvasComponent, unmountCanvasComponent, SCRIPT_MOUNT_NAMESPACE_PREFIX } from './canvasRunner.js';
 import {
   computeActiveEntitiesAtTime,
   resolveTransitionFramePlan,
@@ -108,7 +108,7 @@ export {
 // React roots mounted into pooled containers (react-kind export).
 const reactRoots = new Map(); // container -> Root
  
-export function createCanvasContainerPool() {
+export function createCanvasContainerPool({ namespace = '' } = {}) {
   const root = document.createElement('div');
   root.style.position = 'fixed';
   root.style.left = '-99999px';
@@ -121,8 +121,18 @@ export function createCanvasContainerPool() {
   // keys).
   const containers = new Map(); // mountKey -> HTMLDivElement
   const mountKeyFor = (entityId, scriptId = '') => `${entityId}::${scriptId || ''}`;
+  // Canvas-script instances are global per `entityId::scriptId` (canvasRunner).
+  // Without a namespace, a pool shares them with the live preview, which runs
+  // pure-canvas scripts in a Worker: the pool would then rasterize the
+  // preview's placeholder canvas before the worker had drawn the requested
+  // time (a blank or stale overlay), and moving that canvas here also took it
+  // away from the preview. A namespaced pool mounts its own main-thread
+  // instances instead.
+  const scriptMountId = (entityId) => (namespace ? `${SCRIPT_MOUNT_NAMESPACE_PREFIX}${namespace}:${entityId}` : entityId);
  
   return {
+    /** The id this pool mounts an entity's scripts under (see scriptMountId). */
+    scriptMountId,
     /**
      * Get (creating if needed) the offscreen container for this
      * entity+script.
@@ -165,7 +175,7 @@ export function createCanvasContainerPool() {
       const mountKey = mountKeyFor(entityId, scriptId);
       const el = containers.get(mountKey);
       if (el) {
-        unmountCanvasComponent(entityId, scriptId);
+        unmountCanvasComponent(scriptMountId(entityId), scriptId);
         const rootEl = reactRoots.get(el);
         if (rootEl) {
           try {
@@ -843,7 +853,9 @@ export async function drawExportFrame({
           if (kind === 'canvas') {
             const container = canvasContainers.getContainer(entity.id, comp.scriptId, { width: W, height: H });
             updateCanvasComponent({
-              entityId: entity.id,
+              entityId: canvasContainers.scriptMountId
+                ? canvasContainers.scriptMountId(entity.id)
+                : entity.id,
               scriptId: comp.scriptId,
               scriptName: scriptDef.name,
               scriptCode: scriptDef.code,

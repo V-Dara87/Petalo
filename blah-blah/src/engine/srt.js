@@ -128,3 +128,41 @@ export function toSrt(phrases, options = {}) {
     })
     .join('\n\n') + '\n';
 }
+const CJK = /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\u1780-\u17ff]/;
+
+function joinAccumulated(a, b) {
+  if (!a) return b;
+  // Japanese / Chinese / Khmer run on without spaces.
+  return CJK.test(a.slice(-1)) || CJK.test(b[0]) ? a + b : `${a} ${b}`;
+}
+
+/**
+ * SRT for uploading next to the exported video (YouTube, translators): times
+ * are on the VIDEO's timeline (clip start + phrase time), phrases past the
+ * clip's end are dropped or cut, and "add"-mode phrases carry the text they
+ * accumulate onto, exactly as the viewer sees them. Milliseconds, the
+ * precision players expect.
+ *
+ * (`toSrt` stays clip-relative so Export -> Import round-trips a clip.)
+ */
+export function toTimelineSrt(entity, component) {
+  const clipStart = Number(entity?.startTime) || 0;
+  const clipLen = Number(entity?.duration) > 0 ? Number(entity.duration) : Infinity;
+  const phrases = [...(component?.phrases || [])].sort((a, b) => a.startTime - b.startTime);
+  const cues = [];
+  let accumulated = '';
+  for (const ph of phrases) {
+    const text = String(ph.text || '').trim();
+    if (!text) continue;
+    accumulated = ph.mode === 'add' || component?.displayMode === 'add' ? joinAccumulated(accumulated, text) : text;
+    if (ph.startTime >= clipLen) continue;
+    cues.push({ start: clipStart + ph.startTime, end: clipStart + Math.min(ph.endTime, clipLen), text: accumulated });
+  }
+  for (let i = 0; i < cues.length - 1; i++) {
+    if (cues[i].end > cues[i + 1].start) cues[i].end = Math.max(cues[i].start + 0.01, cues[i + 1].start - 0.001);
+  }
+  if (cues.length === 0) return '';
+  return cues
+    .map((c, i) => `${i + 1}\n${secondsToSrtTime(c.start, 3)} --> ${secondsToSrtTime(c.end, 3)}\n${c.text}`)
+    .join('\n\n') + '\n';
+}

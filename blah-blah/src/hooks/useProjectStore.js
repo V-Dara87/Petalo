@@ -131,6 +131,7 @@ export function useProjectStore({
     scripts,
     setScripts,
     resetProjectHistoryState,
+    setProjectHistoryState,
     projectFolderHandle,
     setProjectFolderHandle,
     setProjectName,

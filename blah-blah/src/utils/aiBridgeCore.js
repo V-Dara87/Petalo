@@ -20,7 +20,28 @@ export const BRIDGE_COMMAND_TYPES = Object.freeze([
   'select',
   'reload',
   'render_frame',
+  'reload_project',
+  'render_audio',
 ]);
+
+/** Largest frame side an agent may ask render_frame for (0 = project size). */
+export const MAX_BRIDGE_FRAME_SIDE = 4096;
+/** Longest stretch render_audio renders in one command. */
+export const MAX_BRIDGE_AUDIO_SECONDS = 15 * 60;
+
+/**
+ * The long side render_frame should produce for `arg.maxSize`: the 1280 px
+ * default keeps agent token use low, 0 means the project's own resolution,
+ * anything else is clamped to MAX_BRIDGE_FRAME_SIDE.
+ */
+export function resolveFrameMaxSide(arg) {
+  const raw = arg && typeof arg === 'object' ? arg.maxSize : undefined;
+  if (raw === undefined || raw === null || raw === '') return MAX_FRAME_LONG_SIDE;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return MAX_FRAME_LONG_SIDE;
+  if (n === 0) return 0;
+  return Math.min(Math.round(n), MAX_BRIDGE_FRAME_SIDE);
+}
 
 // Bridge ids become file names in .aibridge/outbox, so they may only contain
 // characters that are safe on every platform (no separators, drive colons, dots
@@ -78,6 +99,25 @@ export function validateBridgeCommandShape(command) {
     const time = typeof raw === 'string' ? Number(raw) : raw;
     if (invalidTime(time)) {
       return `"render_frame" needs a time between 0 and ${MAX_BRIDGE_TIME_SECONDS} seconds.`;
+    }
+    const maxSize = command.arg && typeof command.arg === 'object' ? command.arg.maxSize : undefined;
+    if (maxSize !== undefined && maxSize !== null) {
+      const n = Number(maxSize);
+      if (!Number.isFinite(n) || n < 0 || n > MAX_BRIDGE_FRAME_SIDE) {
+        return `"render_frame" maxSize must be 0 (project size) or up to ${MAX_BRIDGE_FRAME_SIDE}.`;
+      }
+    }
+  }
+
+  if (command.type === 'render_audio') {
+    const arg = command.arg && typeof command.arg === 'object' ? command.arg : {};
+    const start = Number(arg.start);
+    const duration = Number(arg.duration);
+    if (invalidTime(start)) {
+      return `"render_audio" needs a start between 0 and ${MAX_BRIDGE_TIME_SECONDS} seconds.`;
+    }
+    if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_BRIDGE_AUDIO_SECONDS) {
+      return `"render_audio" needs a duration above 0 and up to ${MAX_BRIDGE_AUDIO_SECONDS} seconds.`;
     }
   }
 

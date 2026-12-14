@@ -446,3 +446,23 @@ test('a collapsed (short) track draws no phrase strip', () => {
   });
   assert.equal(scene.byId.get('s').subtitlePhrases, undefined);
 });
+test('fade handles: an audio card has two, placed by its fades and clear of trim and pickwhip', async () => {
+  const { fadeHandlePositions, CLIP_ZONES: Z, cursorForZone } = await import('./timelineScene.js');
+  const item = (fadeIn, fadeOut, extra = {}) => ({
+    kind: 'clip',
+    x: 100,
+    y: 10,
+    width: 200,
+    height: 40,
+    clip: { duration: 10, components: [{ type: 'AudioSource', fadeIn, fadeOut }] },
+    ...extra,
+  });
+  const atRest = fadeHandlePositions(item(0, 0));
+  assert.ok(atRest.inX > 100 + 14 && atRest.outX < 300 - 18);
+  const faded = fadeHandlePositions(item(2, 3));
+  assert.equal(faded.inX, 140);
+  assert.equal(faded.outX, 240);
+  assert.equal(fadeHandlePositions(item(0, 0, { clip: { duration: 10, components: [{ type: 'Transform' }] } })), null);
+  assert.equal(fadeHandlePositions(item(0, 0, { width: 30 })), null);
+  assert.equal(cursorForZone(Z.FADE_IN), 'ew-resize');
+});

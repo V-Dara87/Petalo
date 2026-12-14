@@ -35,3 +35,36 @@ _Avoid_: Mix list, schedule, render job
 **Audio engine**:
 The Rust crate `petalo-audio` that decodes, mixes and writes audio from a Render Plan, without the webview.
 _Avoid_: Mixer (that is the UI panel), backend
+### AI editing
+
+**Skill**:
+A saved editing procedure an AI agent follows step by step (for example, the usual devlog edit). It is kept in the Library and a project can override it.
+_Avoid_: Template, macro, workflow
+
+**Lesson**:
+A correction the user once made to the AI's work, kept so that later edits follow it from the start. A Lesson can also be a preferred value (silence threshold, ducking amount).
+_Avoid_: Memory, feedback, rule
+
+**Library**:
+The user's single store of Skills, Lessons and Style Profiles, shared by every project. A project may hold its own copies, and those win.
+_Avoid_: Global config, presets
+
+**Reference**:
+A video or image the user gives as an example of the look or editing they want. A Reference is only analysed: its media never goes on the timeline.
+_Avoid_: Source, sample, demo
+
+**Style Profile**:
+The measurable editing style taken from one or more References: cut tempo, subtitle look, title and emphasis motion, and how music and sound effects are used. It holds numbers and rules, never the Reference's media.
+_Avoid_: Preset, theme, template
+
+**Quality Check**:
+Automatic checks on a rendered edit: loudness, leftover silence, subtitle overflow, black frames. The AI also looks at rendered frames next to a Reference. The user makes the final call through Notes.
+_Avoid_: Lint, QA, validation
+
+**Checkpoint**:
+A saved state of the project taken when an AI agent starts working, so that the whole session can be undone in one step.
+_Avoid_: Snapshot, backup, save point
+
+**Script Catalog**:
+The list of Scripts and Prefabs in the Library, each with a sample image and a short description. An AI agent checks it before writing a new Script.
+_Avoid_: Gallery, index, registry

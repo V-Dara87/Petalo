@@ -103,7 +103,36 @@ export const CLIP_ZONES = Object.freeze({
   PHRASE_BODY: 'phrase-body',
   PHRASE_TRIM_LEFT: 'phrase-trim-left',
   PHRASE_TRIM_RIGHT: 'phrase-trim-right',
+  FADE_IN: 'fade-in',
+  FADE_OUT: 'fade-out',
 });
+
+/** Half the size of a fade handle's hit box (the drawn square is smaller). */
+export const FADE_HANDLE_HIT_PX = 6;
+
+/** The component a clip's sound comes from, for its fades (null when silent). */
+export function fadeComponentOf(clip) {
+  return clip?.components?.find((c) => c.type === 'AudioSource')
+    || clip?.components?.find((c) => c.type === 'VideoRenderer' && (c.volume ?? 0) > 0)
+    || null;
+}
+
+/**
+ * Where a card's fade-in / fade-out handles sit (centre x, top y), or null
+ * for a card without sound or too narrow to hold them. At zero fade a handle
+ * rests just inside the trim grip (fade out: left of the pickwhip button),
+ * so it never steals the trim or link zones.
+ */
+export function fadeHandlePositions(item) {
+  if (!item || item.kind === 'transition' || !(item.clip?.duration > 0)) return null;
+  const comp = fadeComponentOf(item.clip);
+  if (!comp || item.width < 48) return null;
+  const pps = item.width / item.clip.duration;
+  const inX = item.x + Math.max((Number(comp.fadeIn) || 0) * pps, trimZoneWidth(item.width) + FADE_HANDLE_HIT_PX);
+  const outX = item.x + item.width - Math.max((Number(comp.fadeOut) || 0) * pps, PICKWHIP_SIZE_PX + 2 + FADE_HANDLE_HIT_PX);
+  if (outX - inX < FADE_HANDLE_HIT_PX * 2) return null;
+  return { inX, outX, y: item.y };
+}
 
 /** True for the three zones that belong to a subtitle phrase block. */
 export function isPhraseZone(zone) {
@@ -172,6 +201,7 @@ export function cursorForZone(zone) {
   if (zone === CLIP_ZONES.TRANSITION_EDGE_LEFT || zone === CLIP_ZONES.TRANSITION_EDGE_RIGHT) return 'col-resize';
   if (zone === CLIP_ZONES.PHRASE_TRIM_LEFT || zone === CLIP_ZONES.PHRASE_TRIM_RIGHT) return 'col-resize';
   if (zone === CLIP_ZONES.PICKWHIP) return 'grab';
+  if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) return 'ew-resize';
   return 'grab';
 }
 
@@ -522,7 +552,12 @@ export function buildTimelineScene({
         else if (x >= item.x + item.width - trimZoneWidth(item.width)) zone = CLIP_ZONES.TRANSITION_EDGE_RIGHT;
       } else if (!item.isLocked) {
         const pickwhipLeft = item.x + item.width - PICKWHIP_SIZE_PX - 2;
-        if (y <= boxTop + PICKWHIP_SIZE_PX + 2 && x >= pickwhipLeft) {
+        const fades = y <= boxTop + FADE_HANDLE_HIT_PX * 2 ? fadeHandlePositions(item) : null;
+        if (fades && Math.abs(x - fades.inX) <= FADE_HANDLE_HIT_PX) {
+          zone = CLIP_ZONES.FADE_IN;
+        } else if (fades && Math.abs(x - fades.outX) <= FADE_HANDLE_HIT_PX) {
+          zone = CLIP_ZONES.FADE_OUT;
+        } else if (y <= boxTop + PICKWHIP_SIZE_PX + 2 && x >= pickwhipLeft) {
           zone = CLIP_ZONES.PICKWHIP;
         } else if (x <= item.x + trimZoneWidth(item.width)) {
           zone = CLIP_ZONES.TRIM_LEFT;

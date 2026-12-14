@@ -10,10 +10,27 @@
  * it once per frame at negligible cost.
  */
 let _dragging = false;
+const dragEndListeners = new Set();
 
 /** Call with `true` on drag start, `false` on drag end. */
 export function setTimelineDragging(active) {
+  const was = _dragging;
   _dragging = !!active;
+  if (was && !_dragging) {
+    for (const fn of dragEndListeners) {
+      try {
+        fn();
+      } catch {
+        // a listener's failure must not break the drag
+      }
+    }
+  }
+}
+
+/** Run `fn` whenever a timeline drag ends. Returns an unsubscribe function. */
+export function onTimelineDragEnd(fn) {
+  dragEndListeners.add(fn);
+  return () => dragEndListeners.delete(fn);
 }
 
 /** Returns true while any timeline drag (move / trim / lasso) is in progress. */

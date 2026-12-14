@@ -51,6 +51,7 @@ export function useMenuBarConfig({
   setIsSettingsOpen,
   onOpenPackageManager,
   onExportFrame,
+  onExportThumbnail,
 }) {
   return useMemo(() => [
     {
@@ -62,6 +63,7 @@ export function useMenuBarConfig({
         { type: 'separator' },
         { label: 'Export Render...', shortcut: 'Ctrl+E', icon: <Download size={13} />, onClick: () => setIsExportOpen(true) },
         { label: 'Export Current Frame as PNG...', shortcut: 'Ctrl+Shift+S', icon: <Camera size={13} />, onClick: onExportFrame, disabled: !onExportFrame },
+        { label: 'Export Thumbnail (YouTube 1280x720 JPG)...', icon: <Camera size={13} />, onClick: onExportThumbnail, disabled: !onExportThumbnail },
         { type: 'separator' },
         { label: 'Open in VS Code', icon: <Code size={13} />, onClick: () => openProjectInVsCode(projectFolderHandle?.path), disabled: !isTauri() || !projectFolderHandle?.path },
         { label: 'Open in Cursor', icon: <MousePointer2 size={13} />, onClick: () => openProjectInCursor(projectFolderHandle?.path), disabled: !isTauri() || !projectFolderHandle?.path },
@@ -120,6 +122,6 @@ export function useMenuBarConfig({
     projectFolderHandle, isPrefabMode,
     openOrFocusPanel, addNewPanelInstance, popoutActivePanel, floatActivePanel, handleResetLayout,
     setIsNewProjectOpen, setIsExportOpen, setIsProjectJsonOpen, setIsScriptDocsOpen, setIsSettingsOpen,
-    onOpenPackageManager, onExportFrame,
+    onOpenPackageManager, onExportFrame, onExportThumbnail,
   ]);
 }

@@ -246,3 +246,42 @@
   font-size: 10px;
   font-weight: 600;
 }
+
+/* Opt-in AI guide: a normal-case checkbox row (form-label is uppercase,
+   which turned AGENTS.md into AGENTS.MD). */
+.new-project-ai-guide {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--unity-border-light, #2f3a34);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+}
+
+.new-project-ai-guide:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.new-project-ai-guide input[type='checkbox'] {
+  margin-top: 2px;
+  width: 15px;
+  height: 15px;
+  accent-color: #34d399;
+  cursor: pointer;
+}
+
+.new-project-ai-guide-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--unity-text, #e5e7eb);
+}
+
+.new-project-ai-guide-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--unity-text-muted, #9ca3af);
+}

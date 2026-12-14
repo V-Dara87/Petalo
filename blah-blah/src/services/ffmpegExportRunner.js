@@ -89,6 +89,7 @@ export function buildFfmpegExportArgs({
   fps = 30,
   width,
   audioPath = null,
+  audioGainDb = 0,
 }) {
   if (!inputPath || !outputPath) {
     throw new Error('Both inputPath and outputPath are required for FFmpeg export.');
@@ -100,8 +101,14 @@ export function buildFfmpegExportArgs({
   // With `audioPath` (the export's audio rendered in Rust, a WAV) the video
   // comes from the intermediate and the audio from the WAV, so the audio is
   // encoded exactly once.
+  // `audioGainDb` (loudness normalization) is applied to that WAV here, so
+  // the mix itself is never rendered twice.
+  const gain = Number(audioGainDb);
+  const gainArgs = audioPath && Number.isFinite(gain) && Math.abs(gain) >= 0.05
+    ? ['-af', `volume=${gain.toFixed(2)}dB`]
+    : [];
   const baseArgs = audioPath
-    ? ['-y', '-i', inputPath, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0']
+    ? ['-y', '-i', inputPath, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', ...gainArgs]
     : ['-y', '-i', inputPath];
 
   // The rendered frames arrive as full-range ("pc") YUV. Delivery video is
@@ -224,6 +231,7 @@ export async function executeFfmpegExport({
   width,
   totalDurationSec = 0,
   audioPath = null,
+  audioGainDb = 0,
   onProgress,
 }) {
   const args = buildFfmpegExportArgs({
@@ -234,6 +242,7 @@ export async function executeFfmpegExport({
     fps,
     width,
     audioPath,
+    audioGainDb,
   });
 
   let currentFrame = 0;

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import {
   initProject,
   loadProject,
-  updateProject,
+  updateProject as updateProjectFile,
   inspectProject,
   listTracks,
   addTrack,
@@ -43,14 +43,132 @@ import {
   clearSubtitles,
   analyzeAudioSpeechSpans,
   snapSubtitlesToAudio,
+  rippleInsert,
+  rippleClose,
+  findChildrenOutsideParent,
+  detachChildren,
+  listProjectHistory,
+  readProjectSnapshot,
+  subtitlesToSrt,
+  buildChapters,
+  markChapter,
+  planClipSilenceCut,
+  cutClipSilence,
+  setClipFade,
+  setTrackDucking,
+  requestEditorFramePng,
+  writeThumbnailJpeg,
+  previewProjectUpdate,
+  formatProjectChange,
+  createCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint,
+  runReview,
+  defaultLibraryDir,
+  initLibrary,
+  refreshLibraryTemplates,
+  listLibrarySkills,
+  linkLibrarySkills,
+  libraryStatus,
+  libraryDiff,
+  acceptLibraryChanges,
+  rejectLibraryChanges,
+  createLibrarySkill,
+  addLesson,
+  removeLesson,
+  listLessons,
+  loadPreferences,
+  promoteScript,
+  importLibraryScript,
+  readCatalog,
+  extractFrame,
+  analyzeStyle,
+  readStyle,
+  listStyles,
+  updateStyleLook,
+  measureStyle,
+  compareToStyle,
 } from '../../blahblah-core/src/index.js';
+
+// Label of the command being run, recorded with every project.json backup
+// (.blahblah-history/) so `blahblah history list` says what each edit was.
+let currentEditLabel = 'cli edit';
+// --dry-run (or a destructive command without --yes): the edit runs on a
+// copy, and what it would change is printed instead of saved.
+class DryRunStop extends Error {
+  constructor(preview, needsYes) {
+    super('dry run');
+    this.preview = preview;
+    this.needsYes = needsYes;
+  }
+}
+let dryRunMode = null; // null | 'dry-run' | 'needs-yes'
+const updateProject = async (dir, mutator, options = {}) => {
+  if (dryRunMode) throw new DryRunStop(await previewProjectUpdate(dir, mutator), dryRunMode === 'needs-yes');
+  return updateProjectFile(dir, mutator, { label: currentEditLabel, ...options });
+};
+
+// Edits that remove or replace work: they show what they would do and wait
+// for the same command again with --yes.
+function isDestructive(command, subcommand, options) {
+  const key = `${command} ${subcommand}`;
+  if (['entity remove', 'track remove', 'subtitle clear', 'history restore'].includes(key)) return true;
+  return key === 'timeline ripple-close' && options['remove-inside'] === true;
+}
+
+function printDryRun(stop, options) {
+  const { changes, problems } = stop.preview;
+  if (options.json) {
+    printOutput({ dryRun: true, needsYes: stop.needsYes, changes, problems }, options);
+  } else {
+    console.log(stop.needsYes
+      ? 'This edit removes or replaces work, so nothing was changed yet. It would do:'
+      : 'Dry run: nothing was changed. The edit would do:');
+    console.log(formatProjectChange(changes).replace(/^/gm, '  '));
+    if (problems.length) console.log(`⚠ It would also break project.json:\n  - ${problems.join('\n  - ')}`);
+    if (stop.needsYes) console.log('Run the same command again with --yes to apply it.');
+  }
+  process.exitCode = stop.needsYes ? 2 : 0;
+}
+
+function listOption(options, key) {
+  const v = options[key];
+  if (v === undefined || v === true) return [];
+  return String(v).split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+/** A bridge arg from the command line: JSON when it looks like JSON. */
+function parseBridgeArg(raw) {
+  if (typeof raw !== 'string') return raw;
+  const t = raw.trim();
+  if (t.startsWith('{') || t.startsWith('[')) {
+    try {
+      return JSON.parse(t);
+    } catch (err) {
+      throw new Error(`--arg looks like JSON but does not parse: ${err.message}`);
+    }
+  }
+  return raw;
+}
+
+/** Send a command to the open editor and wait for its answer. */
+async function askEditor(projectDir, command, { timeoutMs = 10000 } = {}) {
+  const payload = validateBridgeCommand(command);
+  const sent = await sendFileCommand(projectDir, payload);
+  const result = await waitForResult(projectDir, sent.id, { timeoutMs, intervalMs: 50 });
+  if (!result) {
+    throw new Error('The editor did not answer. Open this project in BlahBlah and try again.');
+  }
+  if (!result.ok) throw new Error(result.error || 'The editor reported an error.');
+  return { id: sent.id, result };
+}
 
 function parseArgs(args) {
   const options = {};
   const positional = [];
 
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+    const arg = args[i] === '-m' ? '--m' : args[i];
     if (arg.startsWith('--')) {
       const key = arg.slice(2);
       if (key.startsWith('no-')) {
@@ -96,6 +214,9 @@ export async function runCli(argv = process.argv.slice(2)) {
   const command = positional[0];
   const subcommand = positional[1];
   const projectDir = path.resolve(options.dir || process.cwd());
+  currentEditLabel = [command, subcommand].filter(Boolean).join(' ') || 'cli edit';
+  dryRunMode = options['dry-run'] === true ? 'dry-run'
+    : (options.yes !== true && isDestructive(command, subcommand, options) ? 'needs-yes' : null);
 
   if (!command || command === 'help' || options.help) {
     console.log(`
@@ -127,15 +248,85 @@ Usage:
   blahblah script new <name> [--type <canvas|motion|react|codesnippet>] [--force] [--dir <path>] [--json]
   blahblah script list [--dir <path>] [--json]
   blahblah script check <file> [--json]
+  blahblah script promote <Name> [--description <text>] [--time <sec>] [--image <png>] [--force] [--dir <path>]
+      (proposes the project's Script for the Library, with a sample frame from the open app)
+  blahblah catalog [--dir <path>] [--json]        (the Script Catalog: reuse before writing a new Script)
+  blahblah catalog import <Name> [--force] [--dir <path>]
+  blahblah style analyze --name <style> --file <ref.mp4[,ref2.mp4]> [--frames 8]
+      (Style Profile from References: cut tempo, loudness, pacing, plus a sheet, waveform and frames
+       to study; the References themselves are not copied)
+  blahblah style list | style show <name> | style set <name> --look '<json>' [--rules '<json array>']
+      (look fields: subtitles, titles, emphasis, music, sfx, layout)
+  blahblah review --video <file> --style <name>   (also compares cut tempo and pacing with the style)
+  blahblah reference frame --file <video> --time <sec> [--out <png>]   (one Reference frame to study)
 
-  blahblah render frame --time <sec> [--out <file>] [--format <png|svg>] [--source <editor|schematic|auto>] [--dir <path>] [--json]
+  blahblah render frame --time <sec> [--out <file>] [--format <png|svg>] [--source <editor|schematic|auto>] [--max-size <px, 0=full>] [--dir <path>] [--json]
   blahblah render export [--out <file.mp4>] [--quality <high|ultra>] [--dir <path>] [--json]
 
-  blahblah bridge send --cmd <seek|reload|select> [--arg <val>] [--dir <path>]
+  blahblah render thumbnail --time <sec> [--out <file.jpg>] [--dir <path>] [--json]
+      (YouTube thumbnail: the real frame, cropped to 1280x720 JPG under 2 MB; the app must be open)
+
+  blahblah render audio --start <sec> --duration <sec> [--out <file.wav>] [--dir <path>] [--json]
+      (renders the mix in the open editor and reports its loudness in LUFS)
+
+  blahblah timeline ripple-insert --at <sec> --amount <sec> [--tracks <id,id>] [--dir <path>] [--json]
+  blahblah timeline ripple-close --start <sec> --end <sec> [--tracks <id,id>] [--remove-inside] [--dir <path>] [--json]
+  blahblah audio fade --id <clip> [--in <sec>] [--out <sec>] [--dir <path>] [--json]
+  blahblah audio duck --track <musicTrack> --under <voiceTrack,...> [--amount <-12 dB>] [--attack <0.25>] [--release <0.6>] [--dir <path>] [--json]
+  blahblah audio duck --track <musicTrack> --off
+      (fades and ducking are heard in the preview and the export)
+
+  blahblah timeline cut-silence --id <clip> [--noise-db <-35>] [--min-silence <0.4>] [--pad <0.1>] [--min-keep <0.15>]
+                                [--no-ripple] [--tracks <id,id>] [--dry-run] [--dir <path>] [--json]
+      (cuts the pauses out of a voice/video clip, closes the gaps, cuts its subtitle clips too)
+  blahblah timeline check [--fix] [--dir <path>] [--json]
+      (children outside their parent clip are silent/invisible there; --fix detaches them)
+
+  blahblah subtitle export [--id <entityId>] [--out <file.srt>] [--dir <path>]
+  blahblah chapters [--from <scriptName,...>] [--ids <id,...>] [--intro <title>] [--dir <path>] [--json]
+  blahblah chapters mark --id <clip> --title <text>   (empty --title unmarks)
+
+  blahblah history list [--dir <path>] [--json]
+  blahblah history restore <snapshot-file> [--dir <path>]
+      (every CLI/MCP edit keeps the project.json it replaced in .blahblah-history/)
+
+  blahblah checkpoint create [--label <text>] [--dir <path>]
+  blahblah checkpoint list [--dir <path>] [--json]
+  blahblah checkpoint restore [<name>|latest] [--yes] [--dir <path>]
+      (take one before an AI editing session; restore undoes the whole session, scripts included)
+
+  blahblah review [--video <exported.mp4>] [--reference <file>] [--every <sec>] [--target-lufs <-14>]
+                  [--long-pause <1.5>] [--subtitle-max-chars <28>] [--dir <path>] [--json]
+      (Quality Check: loudness, long pauses, black frames, subtitles, clip structure,
+       plus a contact sheet of frames; writes .blahblah-review/<time>/REPORT.md)
+
+  blahblah library init [--library <path>] [--no-git] [--no-link]
+      (the Library: Skills, Lessons, Styles, Scripts for every project; default Documents/Petalo Library,
+       or PETALO_LIBRARY; Skills are linked into ~/.claude/skills)
+  blahblah library status | diff [paths] | accept [-m <why>] [paths] | reject --yes [paths] | link | refresh | path
+      (a Skill/Script/Style change is a proposal until library accept)
+  blahblah skill list | skill new <name> --description "<what>. Use when <trigger>."
+  blahblah lesson add --text "<what to do>" [--key <pref> --value <v>] [--skill <name>] [--project] [--dir <path>]
+  blahblah lesson list [--dir <path>] [--json]  |  lesson remove <id> [--project]
+      (preference keys become CLI defaults: cut-silence.noise-db/.min-silence/.pad/.min-keep,
+       duck.amount/.attack/.release, fade.in/.out, review.target-lufs/.subtitle-max-chars/.long-pause)
+
+  Every edit takes --dry-run (show what would change, save nothing). Edits that remove or
+  replace work (entity remove, track remove, subtitle clear, history restore,
+  ripple-close --remove-inside) only show what they would do until run again with --yes.
+
+  blahblah bridge send --cmd <seek|reload|select|render_frame|reload_project|render_audio> [--arg <val|json>] [--dir <path>]
   blahblah bridge start [--port <9876>]
+
+  After editing project.json from the CLI, the open editor loads it on its own
+  (as one Ctrl+Z-able step); 'bridge send --cmd reload_project' forces it now.
 `);
     return;
   }
+
+  // Preferred values the user taught through Lessons are the defaults below.
+  const libDir = typeof options.library === 'string' ? path.resolve(options.library) : defaultLibraryDir();
+  const prefs = await loadPreferences({ projectDir, libraryDir: libDir });
 
   try {
     // ─── PROJECT COMMANDS ──────────────────────────────────────────────────
@@ -330,6 +521,23 @@ Usage:
 
     // ─── SCRIPT COMMANDS ───────────────────────────────────────────────────
     if (command === 'script') {
+      if (subcommand === 'promote') {
+        const name = positional[2] || options.name;
+        if (!name) throw new Error('Give the Script name: script promote <Name>.');
+        const res = await promoteScript(projectDir, name, {
+          libraryDir: libDir,
+          description: typeof options.description === 'string' ? options.description : '',
+          time: options.time === undefined ? undefined : numberOption(options, 'time'),
+          image: typeof options.image === 'string' ? options.image : undefined,
+          force: options.force === true,
+        });
+        printOutput(res, options,
+          `✓ ${res.meta.name} copied into the Library as a proposal (${res.target}).`
+          + (res.meta.sample ? `\n  Sample image: scripts/${res.meta.sample}` : '')
+          + (res.sampleNote ? `\n⚠ ${res.sampleNote}` : '')
+          + '\nShow library diff to the user; library accept after their yes.');
+        return;
+      }
       if (subcommand === 'new') {
         const name = positional[2] || options.name || 'NewScript';
         const type = options.type || 'canvas';
@@ -364,6 +572,19 @@ Usage:
     if (command === 'render') {
       const { project } = await loadProject(projectDir);
 
+      if (subcommand === 'thumbnail') {
+        const time = numberOption(options, 'time', 0);
+        let out = path.resolve(options.out || path.join(projectDir, 'thumbnail.jpg'));
+        if (!/\.jpe?g$/i.test(out)) out += '.jpg';
+        const png = await requestEditorFramePng(projectDir, { time, maxSize: 0, timeoutMs: numberOption(options, 'timeout', 15000) });
+        if (!png) throw new Error('The editor did not answer. Open this project in BlahBlah and try again (a thumbnail needs the real frame).');
+        const res = await writeThumbnailJpeg(png, out);
+        printOutput({ time, ...res }, options,
+          `✓ Thumbnail at ${time}s: ${out} (1280x720, ${Math.round(res.bytes / 1024)} KB)` +
+          (res.fits ? '' : '\n⚠ Still over 2 MB: YouTube will refuse it. Simplify the image.'));
+        return;
+      }
+
       if (subcommand === 'frame') {
         const time = numberOption(options, 'time', 0);
         const evaluated = evaluateTimelineAtTime(project, time);
@@ -377,9 +598,10 @@ Usage:
         if (format === 'png' && source !== 'schematic') {
           // Attempt to query the running editor via AI bridge for an actual composited screen frame
           try {
+            const maxSize = options['max-size'] !== undefined ? numberOption(options, 'max-size') : undefined;
             const payload = validateBridgeCommand({
               type: 'render_frame',
-              arg: { time, format: 'png' },
+              arg: { time, format: 'png', ...(maxSize !== undefined ? { maxSize } : {}) },
             });
             const sent = await sendFileCommand(projectDir, payload);
             const port = Number(process.env.BLAHBLAH_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
@@ -452,6 +674,27 @@ Usage:
         }
         return;
       }
+      if (subcommand === 'audio') {
+        const start = numberOption(options, 'start', 0);
+        const duration = numberOption(options, 'duration');
+        const timeoutMs = Math.max(20000, duration * 2000);
+        const { id, result } = await askEditor(projectDir, { type: 'render_audio', arg: { start, duration } }, { timeoutMs });
+        const rendered = path.resolve(projectDir, '.aibridge', 'outbox', `${id}.wav`);
+        let file = rendered;
+        if (options.out && options.out !== true) {
+          file = path.resolve(options.out);
+          await fs.copyFile(rendered, file);
+        }
+        const l = result.loudness || {};
+        printOutput(
+          { file, start, duration, loudness: result.loudness, fx: result.fx },
+          options,
+          `✓ Rendered ${start}–${start + duration}s to ${file}\n` +
+            `  Integrated ${l.integratedLufs ?? '?'} LUFS, true peak ${l.truePeakDb ?? '?'} dBFS, range ${l.loudnessRangeLu ?? '?'} LU` +
+            `\n  (${result.fx}; YouTube plays at about -14 LUFS)`
+        );
+        return;
+      }
       if (subcommand === 'export') {
         const exportRes = await exportWithFfmpeg({
           projectDir,
@@ -469,11 +712,436 @@ Usage:
       throw new Error(`Unknown render subcommand: "${subcommand}"`);
     }
 
+    // ─── AUDIO COMMANDS ────────────────────────────────────────────────────
+    if (command === 'audio') {
+      if (subcommand === 'fade') {
+        const id = options.id || positional[2];
+        if (!id) throw new Error('--id <clipId> is required.');
+        // Neither given: the lengths from Lessons (fade.in / fade.out), else 2 s / 3 s.
+        const neither = options.in === undefined && options.out === undefined;
+        const res = await updateProject(projectDir, (project) =>
+          setClipFade(project, {
+            id,
+            fadeIn: neither ? prefs.num('fade.in', 2) : options.in === undefined ? undefined : numberOption(options, 'in'),
+            fadeOut: neither ? prefs.num('fade.out', 3) : options.out === undefined ? undefined : numberOption(options, 'out'),
+          })
+        );
+        printOutput(res, options, res.map((r) => `✓ ${r.name || r.id}: fade in ${r.fadeIn}s, fade out ${r.fadeOut}s`).join('\n'));
+        return;
+      }
+      if (subcommand === 'duck') {
+        const trackId = options.track || positional[2];
+        if (!trackId) throw new Error('--track <trackId> is required (the music track).');
+        const res = await updateProject(projectDir, (project) =>
+          setTrackDucking(project, {
+            trackId,
+            under: listOption(options, 'under'),
+            amountDb: options.amount === undefined ? prefs.num('duck.amount', undefined) : numberOption(options, 'amount'),
+            attack: options.attack === undefined ? prefs.num('duck.attack', undefined) : numberOption(options, 'attack'),
+            release: options.release === undefined ? prefs.num('duck.release', undefined) : numberOption(options, 'release'),
+            off: options.off === true,
+          })
+        );
+        printOutput(res, options, res.ducking
+          ? `✓ ${trackId} ducks ${res.ducking.amountDb} dB under ${res.ducking.by.join(', ')} (attack ${res.ducking.attack}s, release ${res.ducking.release}s).`
+          : `✓ ${trackId} no longer ducks.`);
+        return;
+      }
+      throw new Error(`Unknown audio subcommand: ${subcommand}`);
+    }
+
+    // ─── TIMELINE COMMANDS ─────────────────────────────────────────────────
+    if (command === 'timeline') {
+      if (subcommand === 'ripple-insert') {
+        const at = numberOption(options, 'at');
+        const amount = numberOption(options, 'amount');
+        const res = await updateProject(projectDir, (project) =>
+          rippleInsert(project, { at, amount, trackIds: listOption(options, 'tracks') })
+        );
+        let msg = `✓ Opened ${amount}s at ${at}s: moved ${res.moved} clip(s).`;
+        if (res.straddling.length > 0) {
+          msg += `\n⚠ Running across ${at}s (not moved, not split):\n  - ` +
+            res.straddling.map((c) => `${c.name || c.id} (${c.startTime}–${c.endTime}s)`).join('\n  - ');
+        }
+        printOutput(res, options, msg);
+        return;
+      }
+      if (subcommand === 'ripple-close') {
+        const start = numberOption(options, 'start');
+        const end = numberOption(options, 'end');
+        const res = await updateProject(projectDir, (project) =>
+          rippleClose(project, {
+            start,
+            end,
+            trackIds: listOption(options, 'tracks'),
+            removeInside: options['remove-inside'] === true,
+          })
+        );
+        printOutput(res, options, `✓ Closed ${start}–${end}s: moved ${res.moved} clip(s), removed ${res.removed.length}.`);
+        return;
+      }
+      if (subcommand === 'cut-silence') {
+        const clipId = options.id || positional[2];
+        if (!clipId) throw new Error('--id <clipId> is required.');
+        const { project } = await loadProject(projectDir);
+        const plan = await planClipSilenceCut(projectDir, project, {
+          clipId,
+          noiseDb: numberOption(options, 'noise-db', prefs.num('cut-silence.noise-db', -35)),
+          minSilence: numberOption(options, 'min-silence', prefs.num('cut-silence.min-silence', 0.4)),
+          pad: numberOption(options, 'pad', prefs.num('cut-silence.pad', 0.1)),
+          minKeep: numberOption(options, 'min-keep', prefs.num('cut-silence.min-keep', 0.15)),
+          voiceOnly: options['voice-only'] !== false,
+        });
+        if (options['dry-run'] === true) {
+          printOutput(plan, options,
+            `Would keep ${plan.kept.length} piece(s) of "${plan.clipName}" and remove ${plan.removedSeconds}s of ${plan.duration}s.`);
+          return;
+        }
+        const res = await updateProject(projectDir, (p) =>
+          cutClipSilence(p, {
+            clipId,
+            kept: plan.kept,
+            ripple: options.ripple !== false,
+            trackIds: listOption(options, 'tracks'),
+          })
+        );
+        let msg = `✓ Cut ${res.removedSeconds}s of silence from "${plan.clipName}": ${res.pieces} piece(s), moved ${res.moved.length} later clip(s).`;
+        if (res.subtitleClips.length > 0) msg += `\n  Subtitle clips cut along with it: ${res.subtitleClips.length} piece(s).`;
+        if (res.overlapping.length > 0) {
+          msg += `\n⚠ These clips play during the cut clip and did not move; check them: ${res.overlapping.join(', ')}`;
+        }
+        printOutput({ ...plan, ...res }, options, msg);
+        return;
+      }
+      if (subcommand === 'check') {
+        const { project } = await loadProject(projectDir);
+        const problems = findChildrenOutsideParent(project);
+        if (problems.length > 0 && options.fix === true) {
+          const res = await updateProject(projectDir, (p) =>
+            detachChildren(p, problems.filter((x) => x.problem !== 'partly-outside').map((x) => x.id))
+          );
+          printOutput({ problems, ...res }, options,
+            `✓ Detached ${res.detached} clip(s) that were entirely outside their parent (they now play on their own).`);
+          return;
+        }
+        const msg = problems.length === 0
+          ? '✓ Every child clip is inside its parent.'
+          : `⚠ ${problems.length} child clip(s) outside their parent (silent/invisible there):\n  - ` +
+            problems.map((x) => `${x.name || x.id}: ${x.problem}${x.parentName ? ` of "${x.parentName}"` : ''}`).join('\n  - ') +
+            '\nRun with --fix to detach the ones entirely outside.';
+        printOutput(problems, options, msg);
+        if (problems.length > 0) process.exitCode = 1;
+        return;
+      }
+      throw new Error(`Unknown timeline subcommand: "${subcommand}"`);
+    }
+
+    // ─── CHAPTERS ──────────────────────────────────────────────────────────
+    if (command === 'chapters') {
+      if (subcommand === 'mark') {
+        const id = options.id || positional[2];
+        const title = options.title === true ? '' : (options.title ?? '');
+        const res = await updateProject(projectDir, (project) => markChapter(project, id, title));
+        printOutput(res, options, res.chapter ? `✓ "${res.name}" starts chapter "${res.chapter}"` : `✓ "${res.name}" is no longer a chapter start`);
+        return;
+      }
+      const { project } = await loadProject(projectDir);
+      const res = buildChapters(project, {
+        fromScripts: listOption(options, 'from'),
+        ids: listOption(options, 'ids'),
+        intro: typeof options.intro === 'string' ? options.intro : 'Intro',
+      });
+      if (options.json) {
+        printOutput(res, options);
+      } else {
+        console.log(res.text);
+        for (const w of res.warnings) console.error(`⚠ ${w}`);
+      }
+      return;
+    }
+
+    // ─── HISTORY ───────────────────────────────────────────────────────────
+    if (command === 'history') {
+      if (subcommand === 'list') {
+        const list = await listProjectHistory(projectDir);
+        if (options.json) printOutput(list, options);
+        else if (list.length === 0) console.log('No history yet (it starts with the next CLI/MCP edit).');
+        else console.log(list.map((h) => `${h.at}  ${h.label.padEnd(24)}  ${h.file}`).join('\n'));
+        return;
+      }
+      if (subcommand === 'restore') {
+        const file = positional[2] || options.file;
+        if (!file || file === true) throw new Error('Give the snapshot file: blahblah history restore <file> (see history list).');
+        const text = await readProjectSnapshot(projectDir, file);
+        const snapshot = JSON.parse(text);
+        currentEditLabel = `restore ${file}`;
+        await updateProject(projectDir, (project) => {
+          for (const key of Object.keys(project)) delete project[key];
+          Object.assign(project, snapshot);
+        });
+        printOutput({ restored: file }, options, `✓ Restored ${file} (the version it replaced is in history too).`);
+        return;
+      }
+      throw new Error(`Unknown history subcommand: "${subcommand}"`);
+    }
+
+    // ─── CHECKPOINTS ───────────────────────────────────────────────────────
+    if (command === 'checkpoint') {
+      if (subcommand === 'create') {
+        const label = typeof options.label === 'string' ? options.label : (positional[2] || 'checkpoint');
+        const cp = await createCheckpoint(projectDir, { label });
+        printOutput(cp, options, `✓ Checkpoint ${cp.name} (project.json + ${cp.scripts} script file(s)). Undo everything since with: checkpoint restore`);
+        return;
+      }
+      if (subcommand === 'list') {
+        const list = await listCheckpoints(projectDir);
+        if (options.json) printOutput(list, options);
+        else if (list.length === 0) console.log('No checkpoints yet (checkpoint create --label <what you are about to do>).');
+        else console.log(list.map((c) => `${c.at}  ${c.label.padEnd(28)}  ${c.name}`).join('\n'));
+        return;
+      }
+      if (subcommand === 'restore') {
+        const name = positional[2] || (typeof options.name === 'string' ? options.name : 'latest');
+        const res = await restoreCheckpoint(projectDir, name, { dryRun: options.yes !== true });
+        if (options.json) {
+          printOutput({ ...res, needsYes: res.dryRun }, options);
+        } else {
+          console.log(res.dryRun
+            ? `Restoring checkpoint ${res.checkpoint.name} ("${res.checkpoint.label}") would undo:`
+            : `✓ Restored checkpoint ${res.checkpoint.name} ("${res.checkpoint.label}"). Undone:`);
+          console.log(formatProjectChange(res.changes).replace(/^/gm, '  '));
+          if (res.scriptsChanged.length) console.log(`  scripts put back: ${res.scriptsChanged.join(', ')}`);
+          if (res.scriptsAddedSince.length) console.log(`  scripts made after the checkpoint (kept, unused now): ${res.scriptsAddedSince.join(', ')}`);
+          if (res.dryRun) console.log('Run again with --yes to restore it (the current state stays in history).');
+        }
+        if (res.dryRun) process.exitCode = 2;
+        return;
+      }
+      throw new Error(`Unknown checkpoint subcommand: "${subcommand}"`);
+    }
+
+    // ─── REVIEW (Quality Check) ────────────────────────────────────────────
+    if (command === 'review') {
+      const limits = {};
+      for (const [opt, key] of [['target-lufs', 'targetLufs'], ['long-pause', 'longPauseSeconds'], ['subtitle-max-chars', 'subtitleMaxUnits'], ['subtitle-max-rate', 'subtitleMaxUnitsPerSecond']]) {
+        const fromLesson = prefs.num(`review.${opt}`, undefined);
+        if (options[opt] !== undefined) limits[key] = numberOption(options, opt, undefined);
+        else if (fromLesson !== undefined) limits[key] = fromLesson;
+      }
+      const styleName = typeof options.style === 'string' ? options.style : null;
+      const style = styleName ? await readStyle(styleName, { libraryDir: libDir }) : null;
+      const report = await runReview(projectDir, {
+        video: typeof options.video === 'string' ? options.video : undefined,
+        reference: typeof options.reference === 'string' ? options.reference : undefined,
+        every: numberOption(options, 'every', 10),
+        limits,
+        extend: style ? async (r) => {
+          if (!r.video) {
+            r.extra.push(`Style "${style.name}": give --video to compare cut tempo and pacing.`);
+            return;
+          }
+          const own = await measureStyle(r.video.path);
+          r.style = { name: style.name, own: { cuts: { ...own.cuts, times: undefined }, pauses: own.pauses } };
+          r.issues.push(...compareToStyle(own, style));
+          r.extra.push(`## Style "${style.name}"`, '', `Yours: shot ${own.cuts?.shotMedian ?? '?'} s, ${own.pauses?.pausesPerMinute ?? '?'} pauses/min. Style: shot ${style.measured.shotMedian ?? '?'} s, ${style.measured.pausesPerMinute ?? '?'} pauses/min.`, 'Compare the look by eye: the style\'s STYLE.md and frames against your contact sheet.');
+        } : undefined,
+      });
+      if (options.json) {
+        printOutput(report, options);
+      } else {
+        const count = (s) => report.issues.filter((i) => i.severity === s).length;
+        console.log(`Review: ${count('error')} error, ${count('warn')} warning, ${count('info')} note`);
+        for (const i of report.issues.filter((x) => x.severity !== 'info').slice(0, 15)) console.log(`  [${i.severity}] ${i.message}`);
+        if (report.sheet) console.log(`Contact sheet: ${report.sheet.path}`);
+        if (report.referenceSheet) console.log(`Reference sheet: ${report.referenceSheet.path}`);
+        console.log(`Full report: ${report.markdownPath}`);
+      }
+      return;
+    }
+
+    // ─── LIBRARY (Skills, Lessons, Styles, Scripts shared by all projects) ──
+    if (command === 'library') {
+      if (subcommand === 'init') {
+        const res = await initLibrary({ dir: libDir, useGit: options.git !== false });
+        const link = options.link === false ? null : await linkLibrarySkills({ dir: libDir });
+        printOutput({ ...res, link }, options,
+          `✓ Library at ${res.dir}${res.created.length ? ` (added ${res.created.length} file(s))` : ' (already complete)'}`
+          + (link ? `\n  Claude Code skills linked: ${[...link.linked, ...link.already].join(', ') || 'none'}` : '')
+          + (link?.conflicts.length ? `\n⚠ Not linked, the name is taken in ${link.target}: ${link.conflicts.map((c) => c.name).join(', ')}` : ''));
+        return;
+      }
+      if (subcommand === 'path') {
+        console.log(libDir);
+        return;
+      }
+      if (subcommand === 'link') {
+        const res = await linkLibrarySkills({ dir: libDir });
+        printOutput(res, options, `✓ Linked: ${res.linked.join(', ') || 'nothing new'}${res.conflicts.length ? `\n⚠ Name taken: ${res.conflicts.map((c) => c.name).join(', ')}` : ''}`);
+        return;
+      }
+      if (subcommand === 'status') {
+        const res = await libraryStatus({ dir: libDir });
+        printOutput(res, options, res.changes.length === 0
+          ? `✓ Library is clean (${res.dir}).`
+          : `Proposed changes waiting for the user's yes:\n  ${res.changes.map((c) => `${c.status} ${c.file}`).join('\n  ')}\nShow them with: library diff`);
+        return;
+      }
+      if (subcommand === 'diff') {
+        const text = await libraryDiff({ dir: libDir, paths: positional.slice(2) });
+        console.log(text || 'No proposed changes.');
+        return;
+      }
+      if (subcommand === 'accept') {
+        const message = typeof options.m === 'string' ? options.m : typeof options.message === 'string' ? options.message : 'library: accept changes';
+        const res = await acceptLibraryChanges({ dir: libDir, message, paths: positional.slice(2) });
+        printOutput(res, options, res.committed ? `✓ Accepted: ${res.files.join(', ')}` : 'Nothing to accept.');
+        return;
+      }
+      if (subcommand === 'reject') {
+        if (options.yes !== true) {
+          const res = await libraryStatus({ dir: libDir });
+          console.log(`Would throw away:\n  ${res.changes.map((c) => c.file).join('\n  ') || '(nothing)'}\nRun again with --yes.`);
+          process.exitCode = 2;
+          return;
+        }
+        const res = await rejectLibraryChanges({ dir: libDir, paths: positional.slice(2) });
+        printOutput(res, options, `✓ Thrown away: ${res.discarded.join(', ') || 'nothing'}`);
+        return;
+      }
+      if (subcommand === 'refresh') {
+        const res = await refreshLibraryTemplates({ dir: libDir });
+        printOutput(res, options, res.changed.length
+          ? `Templates updated as proposals: ${res.changed.join(', ')}\nReview with library diff, then library accept / library reject --yes.`
+          : '✓ Templates are up to date.');
+        return;
+      }
+      throw new Error(`Unknown library subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'catalog') {
+      if (subcommand === 'import') {
+        const res = await importLibraryScript(projectDir, positional[2] || options.name, { libraryDir: libDir, force: options.force === true });
+        printOutput(res, options, res.copied ? `✓ Copied ${res.name} into ${res.target}` : `✓ ${res.note}`);
+        return;
+      }
+      const res = await readCatalog({ libraryDir: libDir, projectDir });
+      if (options.json) {
+        printOutput(res, options);
+      } else {
+        console.log(`Script Catalog (${res.file}):`);
+        if (res.library.length === 0) console.log('  (empty)');
+        for (const sc of res.library) {
+          console.log(`  ${sc.name}: ${sc.description || '(no description)'}${sc.sample ? `  [sample: scripts/${sc.sample}]` : ''}`);
+          if (sc.props?.length) console.log(`      props: ${sc.props.map((pr) => pr.name).join(', ')}`);
+        }
+        if (res.prefabs.length) console.log(`Prefabs: ${res.prefabs.map((pf) => pf.name).join(', ')}`);
+        if (res.project.length) console.log(`Already in this project: ${res.project.map((sc) => sc.name).join(', ')}`);
+        console.log('Open CATALOG.md to see the sample images.');
+      }
+      return;
+    }
+
+    if (command === 'reference') {
+      if (subcommand === 'frame') {
+        const file = typeof options.file === 'string' ? path.resolve(projectDir, options.file) : null;
+        if (!file) throw new Error('--file <reference video> is required.');
+        const out = path.resolve(projectDir, typeof options.out === 'string' ? options.out : `reference-${numberOption(options, 'time', 0)}s.png`);
+        await extractFrame(file, numberOption(options, 'time', 0), out);
+        printOutput({ out }, options, `✓ Reference frame: ${out}`);
+        return;
+      }
+      throw new Error(`Unknown reference subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'style') {
+      if (subcommand === 'analyze') {
+        const name = typeof options.name === 'string' ? options.name : positional[2];
+        const files = (listOption(options, 'file') || []).map((f) => path.resolve(projectDir, f));
+        const { dir, style } = await analyzeStyle({ name, files, libraryDir: libDir, frames: numberOption(options, 'frames', 8) });
+        const m = style.measured;
+        printOutput(options.json ? style : undefined, options,
+          `✓ Style Profile "${style.name}" measured (a proposal until library accept): ${dir}\n`
+          + `  cuts ${m.cutsPerMinute ?? '?'}/min (first minute ${m.hookCutsPerMinute ?? '?'}), typical shot ${m.shotMedian ?? '?'} s\n`
+          + `  loudness ${m.loudnessLufs ?? '?'} LUFS, ${m.pausesPerMinute ?? '?'} pauses/min, typical pause ${m.pauseMedian ?? '?'} s\n`
+          + `Next: look at sheet.jpg and frames/, then fill the look with style set ${style.name} --look '<json>'.`);
+        return;
+      }
+      if (subcommand === 'list') {
+        const list = await listStyles({ libraryDir: libDir });
+        if (options.json) printOutput(list, options);
+        else console.log(list.map((st) => `${st.name}  (${st.references} Reference(s); look filled: ${st.lookFilled.join(', ') || 'nothing yet'})`).join('\n') || 'No Style Profiles yet.');
+        return;
+      }
+      if (subcommand === 'show') {
+        const st = await readStyle(positional[2] || options.name, { libraryDir: libDir });
+        if (options.json) printOutput(st, options);
+        else console.log(await fs.readFile(path.join(libDir, 'styles', st.name, 'STYLE.md'), 'utf8'));
+        return;
+      }
+      if (subcommand === 'set') {
+        const name = positional[2] || options.name;
+        const look = typeof options.look === 'string' ? JSON.parse(options.look) : {};
+        const rules = typeof options.rules === 'string' ? JSON.parse(options.rules) : undefined;
+        const st = await updateStyleLook(name, { look, rules, libraryDir: libDir });
+        printOutput(options.json ? st : undefined, options, `✓ Style "${st.name}" updated; look filled: ${Object.keys(st.look).join(', ') || 'nothing'}.`);
+        return;
+      }
+      throw new Error(`Unknown style subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'skill') {
+      if (subcommand === 'list') {
+        const list = await listLibrarySkills({ dir: libDir });
+        if (options.json) printOutput(list, options);
+        else console.log(list.map((k) => `${k.name}\n    ${k.description}`).join('\n') || 'No Skills yet.');
+        return;
+      }
+      if (subcommand === 'new') {
+        const res = await createLibrarySkill({ dir: libDir, name: positional[2] || options.name, description: typeof options.description === 'string' ? options.description : '' });
+        printOutput(res, options, `✓ New Skill (a proposal until accepted): ${res.file}\nWrite it, then show library diff to the user.`);
+        return;
+      }
+      throw new Error(`Unknown skill subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'lesson') {
+      const scope = options.project === true ? 'project' : 'library';
+      if (subcommand === 'add') {
+        const res = await addLesson({
+          text: typeof options.text === 'string' ? options.text : positional.slice(2).join(' '),
+          key: typeof options.key === 'string' ? options.key : undefined,
+          value: options.value === undefined ? undefined : String(options.value),
+          skill: typeof options.skill === 'string' ? options.skill : undefined,
+          scope,
+          projectDir,
+          libraryDir: libDir,
+          from: path.basename(projectDir),
+        });
+        printOutput(res, options, `✓ ${scope === 'project' ? 'Project' : 'Library'} Lesson ${res.lesson.id}: ${res.lesson.text}`
+          + (res.lesson.key ? ` (${res.lesson.key} = ${JSON.stringify(res.lesson.value)})` : '')
+          + (res.replaced.length ? `\n  replaces ${res.replaced.join(', ')}` : ''));
+        return;
+      }
+      if (subcommand === 'list') {
+        const res = await listLessons({ projectDir, libraryDir: libDir });
+        if (options.json) printOutput(res, options);
+        else if (res.lessons.length === 0) console.log('No Lessons yet.');
+        else console.log(res.lessons.map((l) => `${l.id} [${l.scope}]${l.skill ? ` (${l.skill})` : ''} ${l.text}${l.key ? `  {${l.key} = ${JSON.stringify(l.value)}}` : ''}`).join('\n'));
+        return;
+      }
+      if (subcommand === 'remove') {
+        const res = await removeLesson(positional[2] || options.id, { scope, projectDir, libraryDir: libDir });
+        printOutput(res, options, `✓ Removed ${res.removed}`);
+        return;
+      }
+      throw new Error(`Unknown lesson subcommand: "${subcommand}"`);
+    }
+
     // ─── BRIDGE COMMANDS ───────────────────────────────────────────────────
     if (command === 'bridge') {
       if (subcommand === 'send') {
         const cmdType = options.cmd || positional[2];
-        const arg = options.arg !== undefined ? options.arg : positional[3];
+        const arg = parseBridgeArg(options.arg !== undefined ? options.arg : positional[3]);
         const payload = validateBridgeCommand({ type: cmdType, arg });
 
         // Write file IPC
@@ -513,6 +1181,18 @@ Usage:
 
     // ─── SUBTITLE COMMANDS ─────────────────────────────────────────────────
     if (command === 'subtitle') {
+      if (subcommand === 'export') {
+        const { project } = await loadProject(projectDir);
+        const srt = subtitlesToSrt(project, { entityId: options.id });
+        if (options.out && options.out !== true) {
+          const outPath = path.resolve(options.out);
+          await atomicWriteFile(outPath, srt);
+          console.log(`✓ Wrote ${srt ? srt.split('\n\n').length : 0} subtitle cue(s) to ${outPath}`);
+        } else {
+          process.stdout.write(srt);
+        }
+        return;
+      }
       if (subcommand === 'list') {
         const entityId = options.id || positional[2];
         const { project } = await loadProject(projectDir);
@@ -619,6 +1299,10 @@ Usage:
 
     throw new Error(`Unknown command "${command}". Run 'blahblah help' for usage.`);
   } catch (err) {
+    if (err instanceof DryRunStop) {
+      printDryRun(err, options);
+      return;
+    }
     if (options.json) {
       console.error(JSON.stringify({ error: err.message, stack: err.stack }));
     } else {

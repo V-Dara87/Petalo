@@ -54,6 +54,29 @@ export function MediaSettingsCard({
               }}
             />
           </FieldContextRow>
+          {/* Fades from the clip's own edges, in seconds (audioEnvelope.js);
+              heard in the preview and in the export. */}
+          {[
+            ['fadeIn', 'Fade In', 'in'],
+            ['fadeOut', 'Fade Out', 'out'],
+          ].map(([key, label, short]) => (
+            <FieldContextRow
+              key={key}
+              field={{ name: key, type: 'number', min: 0, max: 600, defaultVal: 0 }}
+              value={parseFloat((Number(comp[key]) || 0).toFixed(2))}
+              onChange={(v) => updateComponent(compType, { [key]: Math.max(0, v) })}
+            >
+              <span className="row-label" title="Seconds, from the clip's edge">{label} (s)</span>
+              <DragNumber
+                label={short}
+                value={parseFloat((Number(comp[key]) || 0).toFixed(2))}
+                step={0.05}
+                min={0}
+                max={600}
+                onChange={(v) => updateComponent(compType, { [key]: Math.max(0, v) })}
+              />
+            </FieldContextRow>
+          ))}
         </div>
       )}
     </div>

@@ -55,3 +55,37 @@ test('CLI - bad input fails loudly and nothing is overwritten', async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+test('CLI - removals wait for --yes, --dry-run saves nothing, checkpoints undo a session', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'blahblah-cli-yes-'));
+  const out = [];
+  const log = console.log;
+  console.log = (m) => out.push(String(m));
+  const read = async () => JSON.parse(await fs.readFile(path.join(dir, 'project.json'), 'utf8'));
+  try {
+    await runCli(['project', 'init', 'Yes', '--dir', dir]);
+    await runCli(['checkpoint', 'create', '--label', 'start', '--dir', dir]);
+    await runCli(['track', 'add', 'Extra', '--dir', dir]);
+    const trackId = (await read()).tracks.at(-1).id;
+
+    process.exitCode = 0;
+    await runCli(['track', 'remove', trackId, '--dir', dir]);
+    assert.equal(process.exitCode, 2);
+    assert.match(out.join('\n'), /nothing was changed yet[\s\S]*REMOVED: Extra/);
+    assert.ok((await read()).tracks.some((t) => t.id === trackId));
+
+    process.exitCode = 0;
+    await runCli(['track', 'add', 'Dry', '--dry-run', '--dir', dir]);
+    assert.equal(process.exitCode, 0);
+    assert.ok(!(await read()).tracks.some((t) => t.name === 'Dry'));
+
+    await runCli(['track', 'remove', trackId, '--yes', '--dir', dir]);
+    assert.ok(!(await read()).tracks.some((t) => t.id === trackId));
+
+    await runCli(['track', 'add', 'Later', '--dir', dir]);
+    await runCli(['checkpoint', 'restore', '--yes', '--dir', dir]);
+    assert.deepEqual((await read()).tracks.map((t) => t.name), ['Track 1', 'Track 2', 'Track 3', 'Track 4']);
+  } finally {
+    console.log = log;
+    process.exitCode = 0;
+  }
+});
