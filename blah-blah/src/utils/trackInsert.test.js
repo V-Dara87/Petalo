@@ -37,3 +37,12 @@ test('createLayerTrack makes a unique empty layer track', () => {
   assert.equal(one.type, 'layer');
   assert.deepEqual(one.fx, []);
 });
+
+test('a new track never reuses an existing id, even after deletions', () => {
+  // Tracks 1..3 with track 2 deleted: the old `track-${length + 1}` gave
+  // "track-3", the id of a track that still exists.
+  const tracks = [{ id: 'track-1', name: 'Track 1' }, { id: 'track-3', name: 'Track 3' }];
+  const t = createLayerTrack(tracks);
+  assert.ok(!tracks.some((x) => x.id === t.id));
+  assert.equal(t.name, 'Track 4');
+});

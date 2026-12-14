@@ -1140,17 +1140,9 @@ export function useEntityActions({
       if (targetIdx >= 0 && targetIdx + 1 < tracks.length) {
         audioTrackId = tracks[targetIdx + 1].id;
       } else if (targetIdx >= 0) {
-        const newTrackNum = tracks.length + 1;
-        const extraTrack = {
-          id: `track-${newTrackNum}`,
-          name: `Track ${newTrackNum}`,
-          type: 'layer',
-          parentTrackId: null,
-          muted: false,
-          locked: false,
-          visible: true,
-          volume: 1.0,
-        };
+        // `track-${count + 1}` collided with an existing id once a track had
+        // been deleted (two tracks, one id): always a fresh unique id.
+        const extraTrack = createLayerTrack(tracks);
         audioTrackId = extraTrack.id;
         newTracks = [...tracks, extraTrack];
       }
@@ -1250,17 +1242,7 @@ export function useEntityActions({
     if (targetIdx >= 0 && targetIdx + 1 < tracks.length) {
       audioTrackId = tracks[targetIdx + 1].id;
     } else if (targetIdx >= 0) {
-      const newTrackNum = tracks.length + 1;
-      const extraTrack = {
-        id: `track-${newTrackNum}`,
-        name: `Track ${newTrackNum}`,
-        type: 'layer',
-        parentTrackId: null,
-        muted: false,
-        locked: false,
-        visible: true,
-        volume: 1.0,
-      };
+      const extraTrack = createLayerTrack(tracks);
       audioTrackId = extraTrack.id;
       newTracks = [...tracks, extraTrack];
     }

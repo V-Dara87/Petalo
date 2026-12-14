@@ -53,6 +53,7 @@ import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ScriptErrorToast } from './components/shared/ScriptErrorToast';
 import { OPEN_CONSOLE_EVENT } from './engine/scriptConsole';
 import { captureAndExportScreenPng } from './services/frameSnapshot';
+import { useParentWindowWarning } from './hooks/useParentWindowWarning';
 import './App.css';
 import './app-shell.css';
 import './styles/shared.css';
@@ -580,6 +581,9 @@ export function App() {
     setSaveStatus,
     settings: autosaveSettings,
   });
+
+  // A child clip moved out of its parent's range is silently muted / hidden.
+  useParentWindowWarning(entities, projectFolderHandle?.path ?? null);
 
   // AI Bridge — enables MCP and CLI tools to control playback, select entities,
   // reload scripts, and capture live composited frames through .aibridge IPC.

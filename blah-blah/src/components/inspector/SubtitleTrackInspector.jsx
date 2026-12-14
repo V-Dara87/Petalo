@@ -9,7 +9,7 @@ import {
   reorderPhrases,
   recalculateSequentialPhrases,
 } from '../../engine/subtitleTrack';
-import { parseSrt, toSrt } from '../../engine/srt';
+import { parseSrt, toSrt, toTimelineSrt } from '../../engine/srt';
 import { AutoSubtitleGenerateButton } from './AutoSubtitleGenerateButton';
  
 /**
@@ -303,6 +303,24 @@ export function SubtitleTrackInspector({
             >
               <Download size={11} />
               <span>Export SRT</span>
+            </button>
+            <button
+              className="unity-btn unity-btn-secondary btn-xs"
+              disabled={phrases.length === 0}
+              title="Times on the whole video (clip start + phrase time), as the viewer sees them: for YouTube captions or translation."
+              onClick={() => {
+                const srtText = toTimelineSrt(selectedEntity, component);
+                const blob = new Blob([srtText], { type: 'text/plain' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${selectedEntity.name || 'subtitles'} (video).srt`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <Download size={11} />
+              <span>Export SRT (video)</span>
             </button>
           </div>
         )}
