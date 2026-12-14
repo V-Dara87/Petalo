@@ -52,6 +52,8 @@ import {
   subtitlesToSrt,
   buildChapters,
   markChapter,
+  planClipSilenceCut,
+  cutClipSilence,
 } from '../../blahblah-core/src/index.js';
 
 // Label of the command being run, recorded with every project.json backup
@@ -184,6 +186,9 @@ Usage:
 
   blahblah timeline ripple-insert --at <sec> --amount <sec> [--tracks <id,id>] [--dir <path>] [--json]
   blahblah timeline ripple-close --start <sec> --end <sec> [--tracks <id,id>] [--remove-inside] [--dir <path>] [--json]
+  blahblah timeline cut-silence --id <clip> [--noise-db <-35>] [--min-silence <0.4>] [--pad <0.1>] [--min-keep <0.15>]
+                                [--no-ripple] [--tracks <id,id>] [--dry-run] [--dir <path>] [--json]
+      (cuts the pauses out of a voice/video clip, closes the gaps, cuts its subtitle clips too)
   blahblah timeline check [--fix] [--dir <path>] [--json]
       (children outside their parent clip are silent/invisible there; --fix detaches them)
 
@@ -586,6 +591,39 @@ Usage:
           })
         );
         printOutput(res, options, `✓ Closed ${start}–${end}s: moved ${res.moved} clip(s), removed ${res.removed.length}.`);
+        return;
+      }
+      if (subcommand === 'cut-silence') {
+        const clipId = options.id || positional[2];
+        if (!clipId) throw new Error('--id <clipId> is required.');
+        const { project } = await loadProject(projectDir);
+        const plan = await planClipSilenceCut(projectDir, project, {
+          clipId,
+          noiseDb: numberOption(options, 'noise-db', -35),
+          minSilence: numberOption(options, 'min-silence', 0.4),
+          pad: numberOption(options, 'pad', 0.1),
+          minKeep: numberOption(options, 'min-keep', 0.15),
+          voiceOnly: options['voice-only'] !== false,
+        });
+        if (options['dry-run'] === true) {
+          printOutput(plan, options,
+            `Would keep ${plan.kept.length} piece(s) of "${plan.clipName}" and remove ${plan.removedSeconds}s of ${plan.duration}s.`);
+          return;
+        }
+        const res = await updateProject(projectDir, (p) =>
+          cutClipSilence(p, {
+            clipId,
+            kept: plan.kept,
+            ripple: options.ripple !== false,
+            trackIds: listOption(options, 'tracks'),
+          })
+        );
+        let msg = `✓ Cut ${res.removedSeconds}s of silence from "${plan.clipName}": ${res.pieces} piece(s), moved ${res.moved.length} later clip(s).`;
+        if (res.subtitleClips.length > 0) msg += `\n  Subtitle clips cut along with it: ${res.subtitleClips.length} piece(s).`;
+        if (res.overlapping.length > 0) {
+          msg += `\n⚠ These clips play during the cut clip and did not move; check them: ${res.overlapping.join(', ')}`;
+        }
+        printOutput({ ...plan, ...res }, options, msg);
         return;
       }
       if (subcommand === 'check') {

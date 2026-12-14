@@ -58,6 +58,8 @@ import {
   subtitlesToSrt,
   buildChapters,
   markChapter,
+  planClipSilenceCut,
+  cutClipSilence,
 } from '../../blahblah-core/src/index.js';
 
 // Every edit keeps the project.json it replaced in .blahblah-history/, labelled
@@ -581,6 +583,27 @@ export const TOOLS = [
     },
   },
   {
+    name: 'blahblah_timeline_cut_silence',
+    description:
+      'Cuts the pauses out of a voice or video clip: measures silences in its media with ffmpeg, keeps the spoken pieces (with a little padding), closes the gaps and moves later clips left. Linked child clips and subtitle clips inside it are cut with it. dryRun: true only reports what would be cut. Returns overlapping: clips on other tracks that play during the cut clip and did not move.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        clipId: { type: 'string' },
+        noiseDb: { type: 'number', description: 'Quieter than this is silence (default -35)' },
+        minSilence: { type: 'number', description: 'Shortest pause to cut, seconds (default 0.4)' },
+        pad: { type: 'number', description: 'Silence kept before and after each piece, seconds (default 0.1)' },
+        minKeep: { type: 'number', description: 'Shorter kept pieces are dropped, seconds (default 0.15)' },
+        ripple: { type: 'boolean', description: 'Close the gaps (default true)' },
+        trackIds: { type: 'array', items: { type: 'string' }, description: 'Tracks whose later clips move (default: all)' },
+        dryRun: { type: 'boolean' },
+      },
+      required: ['dir', 'clipId'],
+    },
+  },
+  {
     name: 'blahblah_timeline_check',
     description:
       'Finds child clips that are outside their parent clip (they are silent / invisible outside the parent). With fix: true, detaches the ones entirely outside so they play on their own.',
@@ -755,6 +778,27 @@ export async function handleToolCall(name, args = {}) {
           removeInside: args.removeInside === true,
         })
       );
+    }
+    case 'blahblah_timeline_cut_silence': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const plan = await planClipSilenceCut(dir, project, {
+        clipId: args.clipId,
+        noiseDb: args.noiseDb ?? -35,
+        minSilence: args.minSilence ?? 0.4,
+        pad: args.pad ?? 0.1,
+        minKeep: args.minKeep ?? 0.15,
+      });
+      if (args.dryRun === true) return plan;
+      const res = await updateProject(dir, (p) =>
+        cutClipSilence(p, {
+          clipId: args.clipId,
+          kept: plan.kept,
+          ripple: args.ripple !== false,
+          trackIds: Array.isArray(args.trackIds) && args.trackIds.length > 0 ? args.trackIds : null,
+        })
+      );
+      return { ...plan, ...res };
     }
     case 'blahblah_timeline_check': {
       const dir = requireDir(args);
