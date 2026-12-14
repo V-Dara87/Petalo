@@ -108,3 +108,10 @@ export async function writeContactSheet(file, outPath, { duration, every, maxTil
   await runFfmpeg(['-y', '-i', file, '-an', '-vf', contactSheetFilter(plan, { tileWidth }), '-frames:v', '1', '-q:v', '3', outPath], { ffmpegPath });
   return plan;
 }
+
+/** One frame of a video as PNG (for looking at a Reference moment closely). */
+export async function extractFrame(file, time, outPath, { maxWidth = 1920, ffmpegPath } = {}) {
+  await runFfmpeg(['-y', '-ss', String(Math.max(0, Number(time) || 0)), '-i', file, '-frames:v', '1',
+    '-vf', `scale='min(${maxWidth},iw)':-2`, outPath], { ffmpegPath });
+  return outPath;
+}

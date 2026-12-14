@@ -78,6 +78,10 @@ import {
   removeLesson,
   listLessons,
   loadPreferences,
+  promoteScript,
+  importLibraryScript,
+  readCatalog,
+  extractFrame,
 } from '../../blahblah-core/src/index.js';
 
 // Label of the command being run, recorded with every project.json backup
@@ -238,6 +242,11 @@ Usage:
   blahblah script new <name> [--type <canvas|motion|react|codesnippet>] [--force] [--dir <path>] [--json]
   blahblah script list [--dir <path>] [--json]
   blahblah script check <file> [--json]
+  blahblah script promote <Name> [--description <text>] [--time <sec>] [--image <png>] [--force] [--dir <path>]
+      (proposes the project's Script for the Library, with a sample frame from the open app)
+  blahblah catalog [--dir <path>] [--json]        (the Script Catalog: reuse before writing a new Script)
+  blahblah catalog import <Name> [--force] [--dir <path>]
+  blahblah reference frame --file <video> --time <sec> [--out <png>]   (one Reference frame to study)
 
   blahblah render frame --time <sec> [--out <file>] [--format <png|svg>] [--source <editor|schematic|auto>] [--max-size <px, 0=full>] [--dir <path>] [--json]
   blahblah render export [--out <file.mp4>] [--quality <high|ultra>] [--dir <path>] [--json]
@@ -304,7 +313,8 @@ Usage:
   }
 
   // Preferred values the user taught through Lessons are the defaults below.
-  const prefs = await loadPreferences({ projectDir });
+  const libDir = typeof options.library === 'string' ? path.resolve(options.library) : defaultLibraryDir();
+  const prefs = await loadPreferences({ projectDir, libraryDir: libDir });
 
   try {
     // ─── PROJECT COMMANDS ──────────────────────────────────────────────────
@@ -499,6 +509,23 @@ Usage:
 
     // ─── SCRIPT COMMANDS ───────────────────────────────────────────────────
     if (command === 'script') {
+      if (subcommand === 'promote') {
+        const name = positional[2] || options.name;
+        if (!name) throw new Error('Give the Script name: script promote <Name>.');
+        const res = await promoteScript(projectDir, name, {
+          libraryDir: libDir,
+          description: typeof options.description === 'string' ? options.description : '',
+          time: options.time === undefined ? undefined : numberOption(options, 'time'),
+          image: typeof options.image === 'string' ? options.image : undefined,
+          force: options.force === true,
+        });
+        printOutput(res, options,
+          `✓ ${res.meta.name} copied into the Library as a proposal (${res.target}).`
+          + (res.meta.sample ? `\n  Sample image: scripts/${res.meta.sample}` : '')
+          + (res.sampleNote ? `\n⚠ ${res.sampleNote}` : '')
+          + '\nShow library diff to the user; library accept after their yes.');
+        return;
+      }
       if (subcommand === 'new') {
         const name = positional[2] || options.name || 'NewScript';
         const type = options.type || 'canvas';
@@ -909,7 +936,6 @@ Usage:
     }
 
     // ─── LIBRARY (Skills, Lessons, Styles, Scripts shared by all projects) ──
-    const libDir = typeof options.library === 'string' ? path.resolve(options.library) : defaultLibraryDir();
     if (command === 'library') {
       if (subcommand === 'init') {
         const res = await initLibrary({ dir: libDir, useGit: options.git !== false });
@@ -966,6 +992,41 @@ Usage:
         return;
       }
       throw new Error(`Unknown library subcommand: "${subcommand}"`);
+    }
+
+    if (command === 'catalog') {
+      if (subcommand === 'import') {
+        const res = await importLibraryScript(projectDir, positional[2] || options.name, { libraryDir: libDir, force: options.force === true });
+        printOutput(res, options, res.copied ? `✓ Copied ${res.name} into ${res.target}` : `✓ ${res.note}`);
+        return;
+      }
+      const res = await readCatalog({ libraryDir: libDir, projectDir });
+      if (options.json) {
+        printOutput(res, options);
+      } else {
+        console.log(`Script Catalog (${res.file}):`);
+        if (res.library.length === 0) console.log('  (empty)');
+        for (const sc of res.library) {
+          console.log(`  ${sc.name}: ${sc.description || '(no description)'}${sc.sample ? `  [sample: scripts/${sc.sample}]` : ''}`);
+          if (sc.props?.length) console.log(`      props: ${sc.props.map((pr) => pr.name).join(', ')}`);
+        }
+        if (res.prefabs.length) console.log(`Prefabs: ${res.prefabs.map((pf) => pf.name).join(', ')}`);
+        if (res.project.length) console.log(`Already in this project: ${res.project.map((sc) => sc.name).join(', ')}`);
+        console.log('Open CATALOG.md to see the sample images.');
+      }
+      return;
+    }
+
+    if (command === 'reference') {
+      if (subcommand === 'frame') {
+        const file = typeof options.file === 'string' ? path.resolve(projectDir, options.file) : null;
+        if (!file) throw new Error('--file <reference video> is required.');
+        const out = path.resolve(projectDir, typeof options.out === 'string' ? options.out : `reference-${numberOption(options, 'time', 0)}s.png`);
+        await extractFrame(file, numberOption(options, 'time', 0), out);
+        printOutput({ out }, options, `✓ Reference frame: ${out}`);
+        return;
+      }
+      throw new Error(`Unknown reference subcommand: "${subcommand}"`);
     }
 
     if (command === 'skill') {

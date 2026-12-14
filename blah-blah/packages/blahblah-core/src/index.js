@@ -20,3 +20,4 @@ export * from './media.js';
 export * from './review.js';
 export * from './library.js';
 export * from './lessons.js';
+export * from './catalog.js';

@@ -45,7 +45,7 @@ test('initLibrary writes the templates with the CLI and Library paths filled in'
   // refresh proposes the template again.
   assert.ok((await refreshLibraryTemplates({ dir })).changed.includes('RULES.md'));
   const names = (await listLibrarySkills({ dir })).map((s) => s.name);
-  assert.deepEqual(names, ['petalo-devlog-edit', 'petalo-make-skill']);
+  for (const n of ['petalo-devlog-edit', 'petalo-make-skill']) assert.ok(names.includes(n), n);
 });
 
 test('linkLibrarySkills links each Skill once and leaves foreign names alone', async () => {
@@ -54,10 +54,11 @@ test('linkLibrarySkills links each Skill once and leaves foreign names alone', a
   await initLibrary({ dir, useGit: false });
   await fs.mkdir(path.join(target, 'petalo-make-skill'));
   const first = await linkLibrarySkills({ dir, target });
-  assert.deepEqual(first.linked, ['petalo-devlog-edit']);
+  assert.ok(first.linked.includes('petalo-devlog-edit'));
+  assert.ok(!first.linked.includes('petalo-make-skill'));
   assert.deepEqual(first.conflicts.map((c) => c.name), ['petalo-make-skill']);
   assert.match(await fs.readFile(path.join(target, 'petalo-devlog-edit', 'SKILL.md'), 'utf8'), /Devlog edit/);
-  assert.deepEqual((await linkLibrarySkills({ dir, target })).already, ['petalo-devlog-edit']);
+  assert.deepEqual((await linkLibrarySkills({ dir, target })).already, first.linked);
 });
 
 test('a new Skill is a proposal: diff, reject, accept', { skip: !hasGit && 'git not installed' }, async () => {

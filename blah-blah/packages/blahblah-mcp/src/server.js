@@ -74,6 +74,9 @@ import {
   listLessons,
   listLibrarySkills,
   libraryStatus,
+  readCatalog,
+  importLibraryScript,
+  promoteScript,
 } from '../../blahblah-core/src/index.js';
 
 // Every edit keeps the project.json it replaced in .blahblah-history/, labelled
@@ -831,6 +834,40 @@ export const TOOLS = [
     annotations: READ_ONLY,
     inputSchema: { type: 'object', properties: {} },
   },
+  {
+    name: 'blahblah_catalog',
+    description:
+      'The Script Catalog: reusable Scripts in the user\'s Library (description, props, sample image path) and the Scripts this project already has. Check it before writing a new Script, and reuse one that fits.',
+    annotations: READ_ONLY,
+    inputSchema: { type: 'object', properties: { dir: DIR }, required: ['dir'] },
+  },
+  {
+    name: 'blahblah_catalog_import',
+    description: 'Copies a Library Script into the project\'s scripts/ folder so clips can use it.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, name: { type: 'string' }, force: { type: 'boolean' } },
+      required: ['dir', 'name'],
+    },
+  },
+  {
+    name: 'blahblah_script_promote',
+    description:
+      'Proposes a project Script for the Library (other videos can reuse it), with a description and a sample frame from the open app. It stays a proposal until the user says yes; then the user (or you, after their yes) runs library accept.',
+    annotations: ADDITIVE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        name: { type: 'string' },
+        description: { type: 'string', description: 'What it shows and when to use it' },
+        time: { type: 'number', description: 'Timeline time for the sample frame (default: middle of its first clip)' },
+        force: { type: 'boolean' },
+      },
+      required: ['dir', 'name', 'description'],
+    },
+  },
 ];
 
 // Every tool that removes or replaces work can first be run with dryRun: true.
@@ -955,6 +992,19 @@ async function runTool(name, args) {
       const skills = await listLibrarySkills();
       const { changes } = await libraryStatus();
       return { skills, proposedChanges: changes };
+    }
+    case 'blahblah_catalog': {
+      return await readCatalog({ projectDir: requireDir(args) });
+    }
+    case 'blahblah_catalog_import': {
+      return await importLibraryScript(requireDir(args), args.name, { force: args.force === true });
+    }
+    case 'blahblah_script_promote': {
+      return await promoteScript(requireDir(args), args.name, {
+        description: args.description,
+        time: args.time,
+        force: args.force === true,
+      });
     }
     case 'blahblah_review': {
       const dir = requireDir(args);
