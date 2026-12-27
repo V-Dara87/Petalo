@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useState, useRef, useCallback } from 'react';
 import { selKey } from '../../components/project/projectPanelConstants';
  
@@ -74,7 +75,7 @@ export function useExplorerSelection({
     }
   }, [renaming]);
  
-  const bulkDeleteSelected = useCallback(() => {
+  const bulkDeleteSelected = useCallback(async () => {
     if (selectedItems.size === 0) return;
     const entries = resolveSelectionEntries();
     if (entries.length === 0) return;
@@ -82,10 +83,10 @@ export function useExplorerSelection({
     // single selected item via the Delete key skipped confirmation entirely.
     // Name-aware prompt for the single-item case so it reads naturally.
     if (entries.length > 1) {
-      if (!window.confirm(`Delete ${entries.length} item(s)?`)) return;
+      if (!(await confirmDialog(`Delete ${entries.length} item(s)?`, { okLabel: 'Delete', danger: true }))) return;
     } else {
       const label = entries[0].item?.name ? `"${entries[0].item.name}"` : 'this item';
-      if (!window.confirm(`Delete ${label}? This can't be undone.`)) return;
+      if (!(await confirmDialog(`Delete ${label}? This can't be undone.`, { okLabel: 'Delete', danger: true }))) return;
     }
     closeCtxMenu();
     clearSelection();

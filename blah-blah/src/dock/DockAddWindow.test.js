@@ -20,10 +20,11 @@ test('AVAILABLE_DOCK_WINDOWS - contains all standard BlahBlah panels', () => {
     'console',
     'packageManager',
     'notes',
+    'subtitles',
     'scriptEditor',
   ];
   assert.deepEqual(ids, expected);
-  assert.equal(AVAILABLE_DOCK_WINDOWS.length, 12);
+  assert.equal(AVAILABLE_DOCK_WINDOWS.length, 13);
 });
 
 test('openOrAddWindowToGroup - focuses window if already present in target group', () => {

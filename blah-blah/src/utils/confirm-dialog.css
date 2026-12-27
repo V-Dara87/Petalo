@@ -1,0 +1,56 @@
+/* Styles owned by src/utils/confirmDialog.js. */
+
+.confirm-dialog {
+  margin: auto;
+  min-width: 300px;
+  max-width: min(460px, 90vw);
+  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: var(--unity-panel, #282828);
+  color: var(--unity-text, #d2d2d2);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  font-size: 13px;
+}
+
+.confirm-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.confirm-dialog p {
+  margin: 0 0 16px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.confirm-dialog-actions button {
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.confirm-dialog-actions button.is-ok {
+  background: #2563eb;
+  color: #fff;
+}
+
+.confirm-dialog-actions button.is-danger {
+  background: #b91c1c;
+  color: #fff;
+}
+
+.confirm-dialog-actions button:focus-visible {
+  outline: 2px solid var(--unity-accent-bright, #38bdf8);
+  outline-offset: 2px;
+}

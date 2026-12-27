@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useState, useRef, useEffect } from 'react';
 import {
   Sparkles,
@@ -234,8 +235,9 @@ export function AutoSubtitleGenerateButton({
       let mergedComponent;
 
       if (existing.length > 0) {
-        const shouldReplace = window.confirm(
-          `Generated ${generatedPhrases.length} subtitle phrases.\n\nClick OK to REPLACE the existing ${existing.length} phrases, or CANCEL to APPEND to them.`
+        const shouldReplace = await confirmDialog(
+          `Generated ${generatedPhrases.length} subtitle phrases.\n\nReplace the existing ${existing.length} phrases, or add the new ones to them?`,
+          { okLabel: 'Replace', cancelLabel: 'Add to them' }
         );
         if (shouldReplace) {
           mergedComponent = generatedPhrases.reduce(

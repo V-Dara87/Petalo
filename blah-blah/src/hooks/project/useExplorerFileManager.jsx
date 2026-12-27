@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useState, useCallback } from 'react';
 import { KIND_REGISTRY } from '../../components/project/kindRegistry';
 import { selKey } from '../../components/project/projectPanelConstants';
@@ -291,9 +292,10 @@ export function useExplorerFileManager({
  
     if (
       itemsInThisFolder.length > 0 &&
-      !window.confirm(
-        `Delete folder "${name}" and all ${itemsInThisFolder.length} item(s) inside it?`
-      )
+      !(await confirmDialog(
+        `Delete folder "${name}" and all ${itemsInThisFolder.length} item(s) inside it?`,
+        { okLabel: 'Delete', danger: true }
+      ))
     ) {
       return;
     }

@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Package,
@@ -253,7 +254,7 @@ export function PackageManagerPanel({
   };
 
   const handleDelete = async (pkgId) => {
-    if (!confirm('Are you sure you want to uninstall this package?')) return;
+    if (!(await confirmDialog('Uninstall this package?', { okLabel: 'Uninstall', danger: true }))) return;
     try {
       await deletePackage(pkgId);
       await refreshData();

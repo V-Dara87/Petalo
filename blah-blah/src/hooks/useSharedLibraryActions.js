@@ -1,3 +1,4 @@
+import { confirmDialog } from '../utils/confirmDialog';
 import { useCallback } from 'react';
 import { isTauri } from '../services/tauriFsAdapter';
 import {
@@ -184,12 +185,13 @@ export function useSharedLibraryActions({
         hash = hashText(item.code || '');
         if (
           found.missing.length > 0 &&
-          !window.confirm(
+          !(await confirmDialog(
             `"${item.name}" imports files that are not scripts in this project:\n` +
               `${found.missing.join(', ')}\n\n` +
               'They cannot be copied, so the script will fail in a project that lacks them.\n\n' +
-              'Share it anyway?'
-          )
+              'Share it anyway?',
+            { okLabel: 'Share' }
+          ))
         ) {
           return undefined;
         }
@@ -212,9 +214,10 @@ export function useSharedLibraryActions({
           window.alert(`"${item.name}" is already up to date in the Shared Library.`);
           return remember(existing);
         }
-        const ok = window.confirm(
+        const ok = await confirmDialog(
           `A ${type} named "${item.name}" is already in the Shared Library.\n\n` +
-            'OK = replace it with this version\nCancel = keep the old one'
+            'Replace it with this version?',
+          { okLabel: 'Replace', cancelLabel: 'Keep the old one' }
         );
         if (!ok) return existing;
         overrides = { id: existing.id, folder: existing.folder, createdAt: existing.createdAt };
@@ -334,10 +337,11 @@ export function useSharedLibraryActions({
       }
       if (
         status === 'conflict' &&
-        !window.confirm(
+        !(await confirmDialog(
           `"${script.name}" was edited in this project AND changed in the Shared Library.\n\n` +
-            'Updating replaces your edits here with the library version.\n\nContinue?'
-        )
+            'Updating replaces your edits here with the library version.\n\nContinue?',
+          { okLabel: 'Replace my edits', danger: true }
+        ))
       ) {
         return;
       }
@@ -396,10 +400,11 @@ export function useSharedLibraryActions({
     let includeMedia = true;
     const mediaBytes = totalMediaBytes(items);
     if (mediaBytes > BIG_MEDIA_BYTES) {
-      includeMedia = window.confirm(
+      includeMedia = await confirmDialog(
         `The media in the library is about ${Math.round(mediaBytes / MB)} MB. ` +
           'That may be too big for one backup file.\n\n' +
-          'OK = include media anyway\nCancel = export scripts and prefabs only'
+          'Include it anyway?',
+        { okLabel: 'Include media', cancelLabel: 'Scripts and prefabs only' }
       );
     }
     try {

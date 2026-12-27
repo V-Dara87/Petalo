@@ -1,3 +1,4 @@
+import { confirmDialog } from '../utils/confirmDialog';
 import { useCallback, useRef, useState } from 'react';
 import { saveProjectToDirectory } from '../services/projectFileSystem';
 import { createLogger } from '../utils/logger.js';
@@ -95,8 +96,9 @@ export function useProjectPersistence({ getProjectState, onNeedNewProject }) {
         if (isManual) {
           log.error('Disk save error:', err);
           if (err?.name === 'ProjectConflictError' && typeof window !== 'undefined') {
-            const forceSave = window.confirm(
-              `${err.message}\n\nDo you want to force overwrite the external changes on disk?`
+            const forceSave = await confirmDialog(
+              `${err.message}\n\nDo you want to force overwrite the external changes on disk?`,
+              { okLabel: 'Overwrite', danger: true }
             );
             if (forceSave) {
               try {

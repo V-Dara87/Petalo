@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useRef, useEffect, useState, useCallback, memo } from 'react';
 import { MessageSquarePlus, MessageSquare, Crosshair, Check, Undo2, Trash2 } from 'lucide-react';
 import { ContextMenu } from '../shared/ContextMenu';
@@ -334,9 +335,9 @@ export const TimeRuler = memo(function TimeRuler({
           <div className="ctx-menu-divider" />
           <button
             className="ctx-menu-item"
-            onClick={() => {
+            onClick={async () => {
               closeMenu();
-              if (window.confirm('Delete this note and its saved frames?')) void removeNote(menuNote.id);
+              if (await confirmDialog('Delete this note and its saved frames?', { okLabel: 'Delete', danger: true })) void removeNote(menuNote.id);
             }}
           >
             <Trash2 size={12} /> Delete Note

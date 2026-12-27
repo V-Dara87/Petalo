@@ -357,11 +357,14 @@ test('modelCategoriesForLanguage - Khmer lists Qwen3-ASR before Whisper', () => 
   assert.deepEqual(modelCategoriesForLanguage('unknown-code'), ['whisper-model-official']);
 });
 
-test('listAsrModelsForLanguage - Khmer offers Qwen3-ASR as the recommended default', async () => {
+test('listAsrModelsForLanguage - Khmer lists Gemini, then Qwen3-ASR as the recommended local model', async () => {
   const models = await listAsrModelsForLanguage('km');
-  assert.deepEqual(models.map((model) => model.id), ['qwen3-asr-khmer', 'whisper-khmer-small']);
+  const isCloud = (model) => model.id.startsWith('gemini-');
+  const local = models.filter((model) => !isCloud(model));
+  assert.ok(isCloud(models[0]));
+  assert.deepEqual(local.map((model) => model.id), ['qwen3-asr-khmer', 'whisper-khmer-small']);
 
-  const [qwen, whisper] = models;
+  const [qwen, whisper] = local;
   assert.equal(getModelEngine(qwen), ASR_ENGINE_QWEN3);
   assert.equal(qwen.recommended, true);
   assert.equal(qwen.attribution, 'seanghay/Qwen3-ASR-0.6B-Khmer (Apache-2.0)');
@@ -370,7 +373,8 @@ test('listAsrModelsForLanguage - Khmer offers Qwen3-ASR as the recommended defau
   assert.equal(whisper.category, 'whisper-model-khmer');
 
   const english = await listAsrModelsForLanguage('en');
-  assert.ok(english.every((model) => getModelEngine(model) === ASR_ENGINE_WHISPER));
+  assert.equal(getModelEngine(english[0]), ASR_ENGINE_WHISPER);
+  assert.ok(english.every((model) => isCloud(model) || getModelEngine(model) === ASR_ENGINE_WHISPER));
 });
 
 test('the forced aligner is a separate optional package, not a transcription model', async () => {

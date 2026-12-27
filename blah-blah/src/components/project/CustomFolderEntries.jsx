@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Folder, FolderPlus, X } from 'lucide-react';
 import { openProjectInExplorer } from '../../services/ideLauncher';
@@ -79,7 +80,7 @@ export function CustomFolderEntries({ projectFolderHandle, isGridView }) {
 
   const remove = async (e, name) => {
     e.stopPropagation();
-    if (!window.confirm(`Delete the folder "${name}" and everything inside it? This can't be undone.`)) return;
+    if (!(await confirmDialog(`Delete the folder "${name}" and everything inside it? This can't be undone.`, { okLabel: 'Delete', danger: true }))) return;
     try {
       await deleteCustomFolder(projectFolderHandle, name);
       await refresh();

@@ -178,6 +178,9 @@ export async function launchApp({ preset = 'medium', port = 9333, build = false,
       return Boolean(page);
     }, { timeoutMs: 30_000, label: 'the app page' });
 
+    // A project with scripts asks before it opens.
+    page.locator('.confirm-dialog [data-answer="ok"]').click({ timeout: 120_000 }).catch(() => {});
+
     // Project opened (from the launch argument) and the timeline is up.
     await page.waitForFunction(
       () => Boolean(window.__PETALO_TEST__?.timeline && window.__PETALO_TEST__?.editor && document.querySelector('.timeline-canvas-layer canvas')),

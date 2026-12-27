@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Copy, Check, RefreshCw, Trash2, Camera, Pencil, Eye, EyeOff } from 'lucide-react';
 import {
@@ -116,8 +117,8 @@ const NoteCard = memo(function NoteCard({ note, projectDir, active, shouldFocus 
     if (e.key === 'Enter') e.currentTarget.blur();
   };
 
-  const handleDelete = () => {
-    if (window.confirm('Delete this note and its saved frames?')) void removeNote(note.id);
+  const handleDelete = async () => {
+    if (await confirmDialog('Delete this note and its saved frames?', { okLabel: 'Delete', danger: true })) void removeNote(note.id);
   };
 
   const classes = ['notes-card', note.done ? 'is-done' : '', active ? 'is-active' : ''].filter(Boolean).join(' ');

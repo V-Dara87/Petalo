@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useCallback } from 'react';
 import { selKey } from '../../components/project/projectPanelConstants';
 import { joinPath } from '../../services/tauriFsAdapter';
@@ -181,7 +182,7 @@ export function useExplorerContextMenu({
     return { path: joinPath(dir, fileName), reveal: true };
   }, [projectFolderHandle, currentLocation]);
  
-  const handleContextAction = useCallback((action) => {
+  const handleContextAction = useCallback(async (action) => {
     if (!ctxMenu) return;
     const { target } = ctxMenu;
     if (action === 'open-in-explorer') {
@@ -240,7 +241,7 @@ export function useExplorerContextMenu({
       }
     } else if (action === 'delete') {
       if (target.kind === 'multi') {
-        if (target.items.length > 1 && !window.confirm(`Delete ${target.items.length} item(s)?`))
+        if (target.items.length > 1 && !(await confirmDialog(`Delete ${target.items.length} item(s)?`, { okLabel: 'Delete', danger: true })))
           return;
         setCtxMenu(null);
         clearSelection();
@@ -253,7 +254,7 @@ export function useExplorerContextMenu({
         // folder-with-contents paths above. Name-aware prompt so it reads
         // naturally for one item instead of the generic "1 item(s)?".
         const label = target.item?.name ? `"${target.item.name}"` : 'this item';
-        if (!window.confirm(`Delete ${label}? This can't be undone.`)) return;
+        if (!(await confirmDialog(`Delete ${label}? This can't be undone.`, { okLabel: 'Delete', danger: true }))) return;
         setCtxMenu(null);
         deleteItem(target.kind, target.item);
       }

@@ -1,3 +1,4 @@
+import { confirmDialog } from '../utils/confirmDialog';
 import { useCallback, useEffect, useRef } from 'react';
 import { INITIAL_TRACKS, DEFAULT_RESOLUTION } from '../types';
 import {
@@ -40,7 +41,7 @@ function markProjectTrusted(dirHandle) {
  * Ask before loading a project that contains scripts. Returns false when the
  * user declines, so the caller can leave the current project untouched.
  */
-function confirmUntrustedScripts(dirHandle, loaded) {
+async function confirmUntrustedScripts(dirHandle, loaded) {
   const scriptCount = Array.isArray(loaded?.scripts) ? loaded.scripts.length : 0;
   if (scriptCount === 0 || isProjectTrusted(dirHandle)) return true;
 
@@ -49,9 +50,7 @@ function confirmUntrustedScripts(dirHandle, loaded) {
     'Scripts are executable code that runs inside the editor and can draw, animate and interact with the project. ' +
     'Only open projects you trust.\n\n' +
     'Open this project anyway?';
-  const accepted = typeof window !== 'undefined' && typeof window.confirm === 'function'
-    ? window.confirm(message)
-    : true;
+  const accepted = await confirmDialog(message, { okLabel: 'Open' });
   if (accepted) markProjectTrusted(dirHandle);
   return accepted;
 }
@@ -132,7 +131,7 @@ export function useProjectFileActions({
     // (precompile, canvas mount) executes the project's scripts. Ask before
     // any of that can happen, and do not replace the current project when the
     // user declines.
-    if (!confirmUntrustedScripts(dirHandle, loaded)) {
+    if (!(await confirmUntrustedScripts(dirHandle, loaded))) {
       throw new Error('Opening cancelled: the project contains scripts you did not trust.');
     }
 

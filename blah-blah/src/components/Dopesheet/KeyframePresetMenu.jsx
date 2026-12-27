@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bookmark, Download, Upload, Trash2 } from 'lucide-react';
@@ -180,8 +181,8 @@ export function KeyframePresetMenu({
     commit(plan, `Applied "${preset.name}"`);
   };
 
-  const handleDelete = (preset) => {
-    if (!window.confirm(`Delete the preset "${preset.name}"?`)) return;
+  const handleDelete = async (preset) => {
+    if (!(await confirmDialog(`Delete the preset "${preset.name}"?`, { okLabel: 'Delete', danger: true }))) return;
     setPending(null);
     persist(presets.filter((p) => p.id !== preset.id));
   };

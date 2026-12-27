@@ -1,3 +1,4 @@
+import { confirmDialog } from '../../utils/confirmDialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Clock, Trash2, FileCode, Check, Copy, ClipboardPaste, RotateCcw } from 'lucide-react';
 import {
@@ -160,10 +161,10 @@ export function ScriptCard({
     if (Object.keys(patch).length > 0) setScriptProps?.(scriptComp.scriptId, patch);
   };
  
-  const handleResetProps = () => {
+  const handleResetProps = async () => {
     if (valueFields.length === 0) return;
     const label = scriptComp.scriptName || 'this script';
-    if (!window.confirm(`Reset all properties of "${label}" to their defaults?`)) return;
+    if (!(await confirmDialog(`Reset all properties of "${label}" to their defaults?`, { okLabel: 'Reset' }))) return;
     const patch = {};
     valueFields.forEach((f) => { patch[f.name] = getFieldDefault(f); });
     setScriptProps?.(scriptComp.scriptId, patch);
@@ -281,9 +282,9 @@ export function ScriptCard({
               className="del-btn-sm"
               title="Remove this script from the clip"
               aria-label="Remove this script from the clip"
-              onClick={() => {
+              onClick={async () => {
                 const label = scriptComp.scriptName || 'this script';
-                if (window.confirm(`Remove "${label}" from this clip?\n\nThe script file itself is kept.`)) {
+                if (await confirmDialog(`Remove "${label}" from this clip?\n\nThe script file itself is kept.`, { okLabel: 'Remove' })) {
                   removeComponent('ScriptComponent', scriptComp.scriptId);
                 }
               }}
