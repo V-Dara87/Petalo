@@ -36,6 +36,7 @@ import { MediaSettingsCard } from './inspector/MediaSettingsCard';
 import { TransitionCard } from './inspector/TransitionCard';
 import { TransitionClipInspector } from './inspector/TransitionClipInspector';
 import { SubtitleTrackCard } from './inspector/SubtitleTrackCard';
+import { CuesCard } from './inspector/CuesCard';
 import { ScriptCard, scriptKindMeta } from './inspector/ScriptCard';
 import './unity-inspector.css';
 
@@ -723,6 +724,19 @@ export const UnityInspector = memo(function UnityInspector({
             selectedEntity={selectedEntity}
             currentTime={currentTime}
             onUpdateEntity={onUpdateEntity}
+          />
+        )}
+
+        {/* ========== CUES — named moments of this clip its scripts read ========== */}
+        {(scriptComps.length > 0 || selectedEntity.cues?.length > 0) && (
+          <CuesCard
+            selectedEntity={selectedEntity}
+            scriptComps={scriptComps}
+            scripts={scripts}
+            currentTime={currentTime}
+            onUpdateEntity={onUpdateEntity}
+            isOpen={openFoldouts.Cues !== false}
+            onToggle={() => toggleFoldout('Cues')}
           />
         )}
 

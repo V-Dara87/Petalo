@@ -42,6 +42,45 @@ export interface ClipTimingArgs {
   timeLeft?: number;
   /** Canvas width / height. */
   aspect?: number;
+  /** This clip's Cues: `cue.progress('grass', 0.35)`. */
+  cue?: CueReader;
+}
+
+/**
+ * Reads the Cues of this clip: named flags on the timeline that the person
+ * editing can drag. Times are seconds from the clip's start. `fallback` is used
+ * while the clip has no Cue of that name.
+ */
+export interface CueReader {
+  /** Time of a Cue, or `fallback` (default null). */
+  (name: string, fallback?: number): number | null;
+  /** 0 before the Cue, rising to 1 over `duration` seconds (default 0.5). */
+  progress(name: string, duration?: number, fallback?: number): number;
+  /** Seconds since the Cue (negative before it, -Infinity without one). */
+  since(name: string, fallback?: number): number;
+  passed(name: string, fallback?: number): boolean;
+  has(name: string): boolean;
+  /** Name of the last Cue passed, or `fallback`. */
+  current(fallback?: string | null): string | null;
+  readonly list: ReadonlyArray<{ name: string; time: number }>;
+}
+
+/**
+ * Reads the timeline's sound at the playhead. `target` is a track name, a clip
+ * name or an `entity` prop; leave it out for everything that is playing.
+ * All values are 0..1, relative to that file's own loudness.
+ */
+export interface AudioReader {
+  level(target?: string | EntityRef): number;
+  bass(target?: string | EntityRef): number;
+  mid(target?: string | EntityRef): number;
+  treble(target?: string | EntityRef): number;
+  /** 1 on a beat, falling to 0 over `decay` seconds (default 0.25). */
+  beat(target?: string | EntityRef, decay?: number): number;
+  /** Beats so far in the sound file. */
+  beatCount(target?: string | EntityRef): number;
+  bpm(target?: string | EntityRef): number;
+  isPlaying(target?: string | EntityRef): boolean;
 }
 
 export interface MotionScriptMountArgs extends ClipTimingArgs {
@@ -88,6 +127,8 @@ export interface MotionScriptUpdateArgs extends ClipTimingArgs {
    * `ctx.clearRect` + `centerOrigin()` boilerplate.
    */
   draw?: DrawContext | null;
+  /** The timeline's sound at the playhead: `audio.level('Voiceover')`. */
+  audio?: AudioReader;
   /** Stateless timeline helpers; use `tween.between(...)` for deterministic values. */
   tween?: typeof Tween;
   Tween?: typeof Tween;
@@ -161,6 +202,29 @@ export interface DrawPolygonOptions extends DrawStyleOptions {
 export interface DrawTextOptions extends DrawStyleOptions {
   x?: number; y?: number; font?: string; size?: number; weight?: number; family?: string; style?: string;
   color?: string; strokeWidth?: number; align?: CanvasTextAlign; baseline?: CanvasTextBaseline; maxWidth?: number;
+}
+export interface DrawImageOptions {
+  x?: number; y?: number; width?: number; height?: number;
+  /** How the picture fills width x height. Default 'contain' (footage: 'fill'). */
+  fit?: 'contain' | 'cover' | 'fill';
+  anchor?: 'center' | 'top-left';
+  /** Part of the source to use, in source pixels. */
+  crop?: { x?: number; y?: number; width?: number; height?: number };
+  /** Degrees, around the picture's center. */
+  rotation?: number;
+  flipX?: boolean; flipY?: boolean;
+  /** Hard pixel edges when scaled up (pixel art). */
+  pixelated?: boolean;
+  radius?: number;
+  /** A canvas filter, e.g. 'brightness(1.4) blur(4px)'. */
+  filter?: string;
+  alpha?: number;
+  shadow?: DrawStyleOptions['shadow'];
+}
+export interface DrawImageResult {
+  x: number; y: number; width: number; height: number;
+  /** False while the picture is still loading (nothing was drawn). */
+  ready: boolean;
 }
 export interface DrawTextWrapOptions extends DrawTextOptions {
   maxWidth?: number; lineHeight?: number; maxLines?: number;
@@ -281,6 +345,44 @@ export class DrawContext {
   row(options?: DrawRowOptions): RowResult;
   /** Lays out items vertically (Column). Same item syntax as `row`. */
   column(options?: DrawRowOptions): RowResult;
+
+  // ── Images & footage ──
+  /**
+   * Draws an image: an `asset('image')` prop, a URL, or a canvas / image you
+   * already have. The app loads, decodes and caches it, redraws the preview when
+   * it lands, and the export waits for it, so there is nothing to await.
+   * Centered on (x, y) by default, like `rect`. Give one of width / height to
+   * keep the aspect ratio. Nothing is drawn while `ready` is false.
+   *
+   * @example draw.image(props.logo, { x: 0, y: -200, width: 400 });
+   * @example draw.image(props.hero, { width: 512, pixelated: true }); // pixel art
+   */
+  image(source: AssetRef | string | CanvasImageSource | null | undefined, options?: DrawImageOptions): DrawImageResult;
+  /**
+   * Draws the picture below this clip (every lower track, composited), so a
+   * script can zoom, crop, split, tint or repeat the footage. With no options it
+   * covers the frame, wherever the script's origin is. `crop` is in canvas
+   * pixels, from the top left; x / y / width / height place the result.
+   *
+   * @example draw.footage({ crop: { x: 300, y: 500, width: 400, height: 400 }, width: 800, radius: 40 });
+   */
+  footage(options?: DrawImageOptions): DrawImageResult;
+  /**
+   * Runs a GLSL pixel effect over the footage below (or over `source`) and
+   * draws the result. Write `vec4 effect(vec2 uv)`; uv is 0..1 from the top left.
+   * Available: `pixel(uv)`, `resolution`, `time`, and each entry of `uniforms`
+   * (number, [x, y], [x, y, z], '#rrggbb').
+   *
+   * @example
+   * draw.shader(`vec4 effect(vec2 uv) {
+   *   uv.x += sin(uv.y * 40.0 + time * 6.0) * amount;
+   *   return pixel(uv);
+   * }`, { uniforms: { amount: props.amount } });
+   */
+  shader(effect: string, options?: DrawImageOptions & {
+    uniforms?: Record<string, number | boolean | string | number[]>;
+    source?: AssetRef | string | CanvasImageSource | null;
+  }): DrawImageResult;
 
   // ── High-Level Motion / Video Primitives ──
   /** Dims everything outside the specified spotlight area and cuts out a hole (destination-out). */
@@ -752,6 +854,8 @@ export interface TransformStartArgs {
 export interface TransformUpdateArgs {
   transform: TransformProxy;
   props: Record<string, any>;
+  /** This clip's Cues: `cue.progress('grass', 0.35)`. */
+  cue: CueReader;
   time: number;
   frame: number;
   fps: number;
@@ -1190,6 +1294,8 @@ export interface AssetRef {
   readonly duration: number | null;
   /** Returns true when the asset exists in the current project. */
   exists(): boolean;
+  /** Decoded `<img>` for raw `ctx.drawImage`. Prefer `draw.image(asset)`, which needs no waiting. */
+  loadImage(): Promise<HTMLImageElement | null>;
   /** Dedicated audio element is actively playing. */
   readonly isPlaying: boolean;
   /** Plays the audio asset. Reuses or restarts the dedicated audio instance. */

@@ -11,6 +11,8 @@ export class DrawContext {
   aspect = 1;
   /** @type {any} */
   component = null;
+  /** The whole frame is drawn with (0, 0) in the middle (canvasScript). */
+  centeredOrigin = false;
 
   constructor(ctx, { width = 0, height = 0, component = null } = {}) {
     this.ctx = ctx;
@@ -772,6 +774,127 @@ export class DrawContext {
     });
 
     return { x, y: startY, width: maxWidth, height: totalHeight };
+  }
+
+  // ─── Images & footage ───────────────────────────────────────────────────────
+
+  /** Draw `img` (logical size nw x nh) for image() and footage(). */
+  _drawPicture(img, nw, nh, {
+    x = 0,
+    y = 0,
+    width,
+    height,
+    fit = 'contain',
+    anchor = 'center',
+    crop,
+    rotation = 0,
+    flipX = false,
+    flipY = false,
+    pixelated = false,
+    radius = 0,
+    filter,
+    alpha,
+    shadow,
+  }) {
+    const src = {
+      x: crop?.x ?? 0,
+      y: crop?.y ?? 0,
+      width: crop?.width ?? nw - (crop?.x ?? 0),
+      height: crop?.height ?? nh - (crop?.y ?? 0),
+    };
+    const ratio = src.height > 0 ? src.width / src.height : 1;
+    let w = width ?? (height !== undefined ? height * ratio : src.width);
+    let h = height ?? (width !== undefined ? width / ratio : src.height);
+    const boxX = anchor === 'center' ? x - w / 2 : x;
+    const boxY = anchor === 'center' ? y - h / 2 : y;
+    const cx = boxX + w / 2;
+    const cy = boxY + h / 2;
+
+    if (fit === 'contain') {
+      const s = Math.min(w / src.width, h / src.height);
+      w = src.width * s;
+      h = src.height * s;
+    } else if (fit === 'cover') {
+      // Trim the source instead of overflowing the box.
+      const s = Math.max(w / src.width, h / src.height);
+      const sw = w / s;
+      const sh = h / s;
+      src.x += (src.width - sw) / 2;
+      src.y += (src.height - sh) / 2;
+      src.width = sw;
+      src.height = sh;
+    }
+    if (!(w > 0) || !(h > 0) || !(src.width > 0) || !(src.height > 0)) {
+      return { x: cx, y: cy, width: 0, height: 0, ready: true };
+    }
+
+    // The bitmap can be larger or smaller than its logical size.
+    const kx = (img.naturalWidth || img.videoWidth || img.width) / nw;
+    const ky = (img.naturalHeight || img.videoHeight || img.height) / nh;
+    this.isolate(() => {
+      this._applyStyles({ alpha, shadow });
+      if (filter) this.ctx.filter = filter;
+      if (pixelated) this.ctx.imageSmoothingEnabled = false;
+      this.ctx.translate(cx, cy);
+      if (rotation) this.ctx.rotate((rotation * Math.PI) / 180);
+      if (flipX || flipY) this.ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+      if (radius) {
+        this.ctx.beginPath();
+        this._roundRectPath(-w / 2, -h / 2, w, h, radius);
+        this.ctx.clip();
+      }
+      this.ctx.drawImage(img, src.x * kx, src.y * ky, src.width * kx, src.height * ky, -w / 2, -h / 2, w, h);
+    });
+    return { x: cx - w / 2, y: cy - h / 2, width: w, height: h, ready: true };
+  }
+
+  image(source, options = {}) {
+    const box = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 0, height: options.height ?? 0, ready: false };
+    if (!this.ctx || !source) return box;
+    // An asset prop or a URL is loaded by the app; anything else is drawn as is.
+    const isAsset = typeof source === 'string' || typeof source.exists === 'function';
+    const src = typeof source === 'string' ? source : source.src;
+    const img = isAsset ? this.component?.__host?.image(src) : source;
+    const nw = img ? img.naturalWidth || img.videoWidth || img.width : 0;
+    const nh = img ? img.naturalHeight || img.videoHeight || img.height : 0;
+    if (!nw || !nh) return box;
+    return this._drawPicture(img, nw, nh, options);
+  }
+
+  /**
+   * Where the middle of the frame is in the script's own coordinates: (0, 0)
+   * in a canvasScript or after `draw.center()`, else half the canvas (a class
+   * script draws from the top left). Footage covers the frame in both.
+   */
+  _frameMiddle() {
+    const m = this.ctx.getTransform?.();
+    const centered = this.centeredOrigin
+      || (m && Math.abs(m.e - this.width / 2) < 1 && Math.abs(m.f - this.height / 2) < 1);
+    return centered ? { x: 0, y: 0 } : { x: this.width / 2, y: this.height / 2 };
+  }
+
+  footage(options = {}) {
+    const below = this.component?.__host?.footage;
+    const box = { x: 0, y: 0, width: this.width, height: this.height, ready: false };
+    if (!this.ctx || !below) return box;
+    return this._drawPicture(below, this.width, this.height, {
+      ...this._frameMiddle(), width: this.width, height: this.height, fit: 'fill', ...options,
+    });
+  }
+
+  shader(effect, { uniforms = {}, source, ...options } = {}) {
+    const host = this.component?.__host;
+    const box = { x: 0, y: 0, width: this.width, height: this.height, ready: false };
+    if (!this.ctx || !host?.shader) return box;
+    const isAsset = typeof source === 'string' || typeof source?.exists === 'function';
+    const input = source === undefined
+      ? host.footage
+      : isAsset ? host.image(typeof source === 'string' ? source : source.src) : source;
+    const out = input ? host.shader({ effect, source: input, width: this.width, height: this.height, uniforms }) : null;
+    if (!out) return box;
+    return this._drawPicture(out, this.width, this.height, {
+      ...this._frameMiddle(), width: this.width, height: this.height, fit: 'fill', ...options,
+    });
   }
 
   // ─── High-Level Motion / Video Primitives ───────────────────────────────────

@@ -20,7 +20,7 @@
  */
 import { clipFadeOf, duckGainAt, duckBreakpoints } from '../../../engine/audioEnvelope.js';
 import { getTickIntervalSeconds } from '../../../utils/timelineLayout.js';
-import { cursorForZone, trimZoneWidth, subtitleStripRect, phraseBox, fadeComponentOf, fadeHandlePositions } from '../../../utils/timelineScene.js';
+import { cursorForZone, trimZoneWidth, subtitleStripRect, phraseBox, fadeComponentOf, fadeHandlePositions, cueFlags } from '../../../utils/timelineScene.js';
 import { drawWaveformEnvelope, drawWaveformPlaceholder } from './drawWaveform.js';
 
 /**
@@ -569,6 +569,8 @@ function drawClipCard(ctx, {
   // Subtitle phrases as editable blocks along the bottom of the card.
   drawSubtitlePhrases(ctx, { item, hover, view, pps });
 
+  drawCueFlags(ctx, { item, hover, view });
+
   // Visible trim grips, so it is clear where to grab to change the clip range.
   if ((isSelected || isHovered) && !item.isLocked && w >= 24) {
     const edge = trimZoneWidth(w);
@@ -626,6 +628,37 @@ function drawClipCard(ctx, {
   } else if (item.isMissingMedia) {
     ctx.fillStyle = MISSING_MEDIA_COLOR;
     ctx.fillText('⚠', x + w - 14, y + 9);
+  }
+  ctx.restore();
+}
+
+const CUE_FILL = 'rgba(245, 158, 11, 0.92)';
+const CUE_FILL_HOVER = '#fcd34d';
+const CUE_LINE = 'rgba(245, 158, 11, 0.6)';
+const CUE_TEXT = '#1c1300';
+
+/** A clip's Cues (engine/cues.js): a line at the moment + a name tag below. */
+function drawCueFlags(ctx, { item, hover, view }) {
+  if (!item.cues && !item.previewCues) return;
+  const left = view.scrollLeft - 130;
+  const right = view.scrollLeft + view.width + 8;
+  const hoveredId = hover?.clipId === item.id ? hover.cueId : null;
+  ctx.save();
+  ctx.font = '600 9px system-ui, -apple-system, Segoe UI, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  for (const f of cueFlags(item)) {
+    if (f.x < left || f.x > right) continue;
+    const x = Math.round(f.x);
+    ctx.fillStyle = CUE_LINE;
+    ctx.fillRect(x, item.y, 1, item.height);
+    ctx.fillStyle = f.cue.id === hoveredId ? CUE_FILL_HOVER : CUE_FILL;
+    ctx.fillRect(x, f.y, f.width, f.height);
+    const maxChars = Math.floor((f.width - 5) / 5);
+    if (maxChars < 1) continue;
+    const name = f.cue.name;
+    ctx.fillStyle = CUE_TEXT;
+    ctx.fillText(name.length > maxChars ? name.slice(0, maxChars) : name, x + 3, f.y + f.height / 2 + 0.5);
   }
   ctx.restore();
 }

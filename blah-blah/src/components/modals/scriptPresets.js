@@ -263,6 +263,40 @@ const shot = chain(
 // In onUpdate / draw:  const [x, , opacity] = shot.valueAt(time);$0`,
   },
   {
+    id: 'canvas-image',
+    label: 'Canvas: draw an image prop',
+    hint: 'draw.image',
+    kind: 'snippet',
+    code: `// props: { picture: asset('image') } - the app loads it
+draw.image(props.picture, { x: 0, y: 0, width: 500, pixelated: false });$0`,
+  },
+  {
+    id: 'canvas-footage-shader',
+    label: 'Canvas: effect on the footage below',
+    hint: 'draw.shader',
+    kind: 'snippet',
+    code: `draw.shader(\`vec4 effect(vec2 uv) {
+  uv.x += sin(uv.y * 40.0 + time * 6.0) * amount;
+  return pixel(uv);
+}\`, { uniforms: { amount: 0.02 } });$0`,
+  },
+  {
+    id: 'cue-progress',
+    label: 'Cue: start at a flag on the timeline',
+    hint: 'cue.progress',
+    kind: 'snippet',
+    code: `// 0 to 1 over 0.4 s from the "appear" flag (1 s in until the clip has that flag)
+const appear = cue.progress('appear', 0.4, 1);$0`,
+  },
+  {
+    id: 'audio-react',
+    label: 'Canvas: react to sound',
+    hint: 'audio.level / beat',
+    kind: 'snippet',
+    code: `const loud = audio.level('Voiceover'); // 0 to 1
+const flash = audio.beat('Music', 0.25); // 1 on each beat$0`,
+  },
+  {
     id: 'canvas-origin',
     label: 'Canvas: centered drawing',
     hint: 'centerOrigin',

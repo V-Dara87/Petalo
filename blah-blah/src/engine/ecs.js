@@ -570,6 +570,7 @@ export function syncPrefabInstances(entities, prefabAssetId, prefabSnapshots, ro
           parentId: parentClipId,
           components: JSON.parse(JSON.stringify(snap.components || [])),
           keyframes: snap.keyframes ? JSON.parse(JSON.stringify(snap.keyframes)) : {},
+          ...(snap.cues ? { cues: JSON.parse(JSON.stringify(snap.cues)) } : {}),
           prefabAssetId,
           prefabInstanceId: instId,
           prefabSourceSnapId: snap.id,

@@ -51,6 +51,8 @@ The MCP server is located at:
 - `blahblah_entity_set_prop`: Change component props
 - `blahblah_entity_set_transform`: Change position/scale/opacity
 - `blahblah_keyframe_add`: Add keyframe animation
+- `blahblah_cue_set` / `blahblah_cue_list` / `blahblah_cue_remove`: Named moments scripts read (`cue.progress('name', 0.4)`), shown as flags on the clip
+- `blahblah_timeline_retime`: Play the whole video faster or slower with everything kept in sync
 - `blahblah_render_frame`: Export SVG preview frame
 - `blahblah_live_control`: Seek or reload running app
 

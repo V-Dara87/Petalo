@@ -51,6 +51,10 @@ import {
   snapSubtitlesToAudio,
   rippleInsert,
   rippleClose,
+  retimeTimeline,
+  listCues,
+  setCue,
+  removeCue,
   findChildrenOutsideParent,
   detachChildren,
   listProjectHistory,
@@ -626,6 +630,58 @@ export const TOOLS = [
     },
   },
   {
+    name: 'blahblah_timeline_retime',
+    description:
+      'Plays the whole video `speed` times faster (1.2 = 20% faster) with everything kept in sync: clip positions and lengths, media speed, keyframes, cues, subtitles and fades. Media on keepSpeedTracks (e.g. the music track) keeps its own speed. Returns scriptClips: scripts without cues may have times in their code that do not change.',
+    annotations: { ...ADDITIVE, idempotentHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        speed: { type: 'number', description: '0.1 to 10; above 1 is faster' },
+        keepSpeedTracks: { type: 'array', items: { type: 'string' }, description: 'Track ids whose media is not sped up' },
+      },
+      required: ['dir', 'speed'],
+    },
+  },
+  {
+    name: 'blahblah_cue_list',
+    description:
+      'Lists cues: named moments inside clips that scripts read by name (cue.progress("grass", 0.35)), shown as draggable flags in the app. `time` is from the clip start, `at` is on the timeline.',
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, clip: { type: 'string', description: 'Clip id or name (default: all clips)' } },
+      required: ['dir'],
+    },
+  },
+  {
+    name: 'blahblah_cue_set',
+    description: 'Adds a cue to a clip, or moves the cue of that name. Give either time (seconds from the clip start) or at (timeline seconds).',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        clip: { type: 'string', description: 'Clip id or name' },
+        name: { type: 'string' },
+        time: { type: 'number' },
+        at: { type: 'number' },
+      },
+      required: ['dir', 'clip', 'name'],
+    },
+  },
+  {
+    name: 'blahblah_cue_remove',
+    description: 'Removes a cue from a clip by name.',
+    annotations: IDEMPOTENT_EDIT,
+    inputSchema: {
+      type: 'object',
+      properties: { dir: DIR, clip: { type: 'string' }, name: { type: 'string' } },
+      required: ['dir', 'clip', 'name'],
+    },
+  },
+  {
     name: 'blahblah_render_thumbnail',
     description:
       'Makes a YouTube thumbnail from the frame at time: the real frame from the open BlahBlah editor, cropped to fill 1280x720, saved as JPG under 2 MB. Compose it on the timeline first (e.g. a title clip over a still). Needs the app open on this project.',
@@ -1123,6 +1179,24 @@ async function runTool(name, args) {
           removeInside: args.removeInside === true,
         })
       );
+    }
+    case 'blahblah_timeline_retime': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) =>
+        retimeTimeline(project, { speed: args.speed, keepSpeedTracks: args.keepSpeedTracks || [] })
+      );
+    }
+    case 'blahblah_cue_list': {
+      const { project } = await loadProject(requireDir(args));
+      return listCues(project, args.clip || null);
+    }
+    case 'blahblah_cue_set': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) => setCue(project, args.clip, { name: args.name, time: args.time, at: args.at }));
+    }
+    case 'blahblah_cue_remove': {
+      const dir = requireDir(args);
+      return await updateProject(dir, (project) => removeCue(project, args.clip, args.name));
     }
     case 'blahblah_render_thumbnail': {
       const dir = requireDir(args);

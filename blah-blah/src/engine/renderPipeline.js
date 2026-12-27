@@ -178,6 +178,8 @@ function resolveEntityLocal({ entity, scripts, time, fps, allEntities = [], allA
         scriptName: scriptDef.name,
         transform: currentTransform,
         localTime: scriptLocalTime,
+        cues: entity.cues,
+        cueTime: localTime,
         clipDuration: entity.duration,
         publicValues: scriptComp.props || {},
         allEntities,

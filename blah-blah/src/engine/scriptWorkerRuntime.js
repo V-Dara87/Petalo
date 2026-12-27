@@ -14,9 +14,43 @@ import React from 'react';
 import { PROP_HELPER_NAMES, propHelperValues } from './scriptProps.js';
 import { Tween } from './motionTween.js';
 import { getSandboxScope } from './scriptSandbox.js';
+import { makeAssetRef } from './referenceTypes.js';
+import { createScriptHost } from './scriptMedia.js';
+import { makeCueReader } from './cues.js';
 
 let instance = null;
 let canvas = null;
+let lastUpdate = null;
+
+const host = createScriptHost({
+  // An image landed: draw the current frame again with it.
+  onReady: () => {
+    if (!instance || !lastUpdate) return;
+    try {
+      runUpdate(lastUpdate);
+    } catch (err) {
+      self.postMessage({ type: 'unsupported', error: String(err?.stack || err) });
+    }
+  },
+  onImageFailed: (src) => self.postMessage({ type: 'unsupported', error: `image ${src} did not load in the worker` }),
+});
+
+/** Rebuild the asset references canvasRunner flattened (packWorkerProps). */
+function unpackProps(value) {
+  if (!value || typeof value !== 'object') return value;
+  if (value.__petaloAsset) return makeAssetRef(value.__petaloAsset.id ? value.__petaloAsset : null);
+  if (Array.isArray(value)) return value.map(unpackProps);
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unpackProps(v)]));
+}
+
+function runUpdate(payload) {
+  // Ensure draw is available before every frame, in case onMount didn't have a
+  // chance to create it (e.g. first frame right after set_canvas).
+  if (instance.ctx && typeof instance._ensureDraw === 'function') instance._ensureDraw();
+  // Pass `draw` in the args so scripts that destructure `{ draw }` from
+  // onUpdate args get the DrawContext — same as the main-thread path.
+  instance.onUpdate({ ...withRuntimeArgs(payload), draw: instance.draw || null });
+}
 
 function reply(type, id) {
   self.postMessage({ id, type: `${type}_ok` });
@@ -61,8 +95,11 @@ function evaluate(code) {
 }
 
 function withRuntimeArgs(args) {
+  const { cues, ...rest } = args || {};
   return {
-    ...(args || {}),
+    ...rest,
+    props: unpackProps(rest.props),
+    cue: makeCueReader(cues, rest.time || 0),
     container: null,
     tween: Tween,
     Tween,
@@ -75,6 +112,7 @@ self.onmessage = (event) => {
     if (type === 'init') {
       const exported = evaluate(String(payload?.code || ''));
       instance = typeof exported === 'function' && exported.prototype ? new exported() : exported;
+      if (instance && typeof instance === 'object') instance.__host = host;
       reply(type, id);
       return;
     }
@@ -124,16 +162,8 @@ self.onmessage = (event) => {
 
     if (type === 'update') {
       if (typeof instance?.onUpdate === 'function') {
-        // Ensure draw is available before every frame, in case onMount didn't
-        // have a chance to create it (e.g. first frame right after set_canvas).
-        if (instance.ctx && typeof instance._ensureDraw === 'function') {
-          instance._ensureDraw();
-        }
-        // Pass `draw` in the args so scripts that destructure `{ draw }` from
-        // onUpdate args get the DrawContext — same as the main-thread path in
-        // canvasRunner.js (line: `const draw = mounted.instance?.draw || null`).
-        const draw = instance.draw || null;
-        instance.onUpdate({ ...withRuntimeArgs(payload), draw });
+        lastUpdate = payload;
+        runUpdate(payload);
       }
       reply(type, id);
       return;

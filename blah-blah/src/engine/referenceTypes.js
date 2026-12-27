@@ -550,7 +550,7 @@ function resolveStructValue(rawItem, subfields, allEntities, allAssets) {
 }
 
 export function resolveScriptProps(rawProps, schema, allEntities = [], allAssets = []) {
-  if (!rawProps || !schema || schema.length === 0) return rawProps || {};
+  if (!schema || schema.length === 0) return rawProps || {};
 
   // Build a quick lookup: fieldName → field definition
   const schemaByName = {};
@@ -559,6 +559,18 @@ export function resolveScriptProps(rawProps, schema, allEntities = [], allAssets
   }
 
   const resolved = { ...rawProps };
+
+  // A prop the clip has no value for gets its declared default: a clip saved
+  // before the script gained that prop used to hand the script `undefined`
+  // (NaN sizes, nothing drawn). An unset reference becomes the empty reference,
+  // so `props.logo.exists()` is always safe.
+  for (const field of schema) {
+    if (field.type === 'button' || field.noDefault) continue;
+    if (resolved[field.name] !== undefined && resolved[field.name] !== null) continue;
+    const isRef = field.type === 'entity' || field.type === 'asset';
+    if (isRef) resolved[field.name] = null;
+    else if (field.defaultVal !== undefined) resolved[field.name] = field.defaultVal;
+  }
 
   for (const [key, value] of Object.entries(resolved)) {
     const fieldDef = schemaByName[key];

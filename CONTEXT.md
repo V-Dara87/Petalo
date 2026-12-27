@@ -35,6 +35,17 @@ _Avoid_: Mix list, schedule, render job
 **Audio engine**:
 The Rust crate `petalo-audio` that decodes, mixes and writes audio from a Render Plan, without the webview.
 _Avoid_: Mixer (that is the UI panel), backend
+
+### Scripts
+
+**Cue**:
+A named moment inside a clip that its scripts read, shown as a flag on the clip that the user can drag. It keeps its place in the video when the clip is trimmed, split or retimed.
+_Avoid_: Marker, keyframe, chapter, trigger
+
+**Footage**:
+The picture formed by everything on the tracks below a clip, handed to its script so the script can redraw or distort it.
+_Avoid_: Backdrop, source, background
+
 ### AI editing
 
 **Skill**:

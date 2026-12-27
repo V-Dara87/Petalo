@@ -27,6 +27,7 @@ import { PROP_HELPER_NAMES, derivePropLabel, propHelperValues } from './scriptPr
 // Guard rails (blocked globals, guarded window/fetch) and the misspelled-hook
 // check. See scriptSandbox.js for exactly what is and is not guaranteed.
 import { getSandboxScope, assertNoLifecycleTypos } from './scriptSandbox.js';
+import { makeCueReader } from './cues.js';
  
 /**
  * Cache for compiled JavaScript/JSX modules to ensure 60fps performance without recompiling.
@@ -1154,6 +1155,8 @@ export function extractScriptProps(code) {
                 defaultVal: isRef ? null : (def.default ?? (def.type === 'number' ? 0 : def.type === 'boolean' ? false : '')),
                 ...(def.targetComponent !== undefined && { targetComponent: def.targetComponent }),
                 ...(def.assetType !== undefined && { assetType: def.assetType }),
+                // `defaultVal` above is then only a stand-in for the Inspector.
+                ...(!isRef && def.default === undefined && { noDefault: true }),
                 ...(def.gizmo !== undefined && { gizmo: def.gizmo }),
                 min: def.min,
                 max: def.max,
@@ -1554,6 +1557,9 @@ export function executeScriptComponent({
   fps = 30,
   allEntities = [],
   allAssets = [],
+  // The clip's Cues, and the un-sped clip time they are measured in.
+  cues = null,
+  cueTime = localTime,
 }) {
   if (!scriptCode) return transform;
 
@@ -1587,6 +1593,7 @@ export function executeScriptComponent({
  
     const schema = extractScriptProps(scriptCode);
     const scriptProps = resolveScriptProps(publicValues, schema, allEntities, allAssets);
+    const cue = makeCueReader(cues, cueTime);
  
     // Instantiate class or run object methods
     let instance = null;
@@ -1609,6 +1616,7 @@ export function executeScriptComponent({
         transform: transformProxy,
         tween: tweenContext,
         props: scriptProps,
+        cue,
         time: localTime,
         frame,
         fps,
@@ -1647,6 +1655,7 @@ export function executeScriptComponent({
       onUpdateFn.call(instance, {
         transform: transformProxy,
         props: scriptProps,
+        cue,
         time: localTime,
         frame,
         fps,

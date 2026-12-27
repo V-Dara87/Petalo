@@ -45,6 +45,10 @@ import {
   snapSubtitlesToAudio,
   rippleInsert,
   rippleClose,
+  retimeTimeline,
+  listCues,
+  setCue,
+  removeCue,
   findChildrenOutsideParent,
   detachChildren,
   listProjectHistory,
@@ -271,6 +275,12 @@ Usage:
 
   blahblah timeline ripple-insert --at <sec> --amount <sec> [--tracks <id,id>] [--dir <path>] [--json]
   blahblah timeline ripple-close --start <sec> --end <sec> [--tracks <id,id>] [--remove-inside] [--dir <path>] [--json]
+  blahblah timeline retime --speed <1.2> [--keep-speed <musicTrack,...>] [--dir <path>] [--json]
+      (the whole video faster/slower: clips, media, keyframes, cues, subtitles and fades together)
+  blahblah cue list [--id <clip>] [--dir <path>] [--json]
+  blahblah cue set --id <clip> --name <name> (--time <sec from clip start> | --at <timeline sec>) [--dir <path>]
+  blahblah cue remove --id <clip> --name <name> [--dir <path>]
+      (a Cue is a named moment a script reads: cue.progress('grass', 0.35); a flag on the clip in the app)
   blahblah audio fade --id <clip> [--in <sec>] [--out <sec>] [--dir <path>] [--json]
   blahblah audio duck --track <musicTrack> --under <voiceTrack,...> [--amount <-12 dB>] [--attack <0.25>] [--release <0.6>] [--dir <path>] [--json]
   blahblah audio duck --track <musicTrack> --off
@@ -780,6 +790,20 @@ Usage:
         printOutput(res, options, `✓ Closed ${start}–${end}s: moved ${res.moved} clip(s), removed ${res.removed.length}.`);
         return;
       }
+      if (subcommand === 'retime') {
+        const speed = numberOption(options, 'speed');
+        const res = await updateProject(projectDir, (project) =>
+          retimeTimeline(project, { speed, keepSpeedTracks: listOption(options, 'keep-speed') || [] })
+        );
+        const loose = res.scriptClips.filter((c) => c.cues === 0);
+        let msg = `✓ ${speed}x: ${res.clips} clip(s), the video is now ${res.duration}s long.`;
+        if (loose.length > 0) {
+          msg += `\n⚠ These scripts have no cues; times written in their code do not change:\n  - ` +
+            loose.map((c) => `${c.name} (${c.script})`).join('\n  - ');
+        }
+        printOutput(res, options, msg);
+        return;
+      }
       if (subcommand === 'cut-silence') {
         const clipId = options.id || positional[2];
         if (!clipId) throw new Error('--id <clipId> is required.');
@@ -834,6 +858,35 @@ Usage:
         return;
       }
       throw new Error(`Unknown timeline subcommand: "${subcommand}"`);
+    }
+
+    // ─── CUES ──────────────────────────────────────────────────────────────
+    if (command === 'cue') {
+      const id = options.id;
+      if (subcommand === 'list') {
+        const { project } = await loadProject(projectDir);
+        const cues = listCues(project, id || null);
+        printOutput(cues, options, cues.length === 0
+          ? 'No cues.'
+          : cues.map((c) => `${String(c.at).padStart(8)}s  ${c.name}  (${c.clip}, ${c.time}s in)`).join('\n'));
+        return;
+      }
+      if (!id) throw new Error('--id <clip> is required.');
+      if (subcommand === 'set') {
+        const res = await updateProject(projectDir, (project) => setCue(project, id, {
+          name: options.name,
+          time: numberOption(options, 'time'),
+          at: numberOption(options, 'at'),
+        }));
+        printOutput(res, options, `✓ Cue "${res.name}" ${res.moved ? 'moved to' : 'added at'} ${res.time}s in "${res.clip}" (${res.at}s on the timeline).`);
+        return;
+      }
+      if (subcommand === 'remove') {
+        const res = await updateProject(projectDir, (project) => removeCue(project, id, options.name));
+        printOutput(res, options, `✓ Removed cue "${res.name}" from "${res.clip}".`);
+        return;
+      }
+      throw new Error(`Unknown cue subcommand: ${subcommand}`);
     }
 
     // ─── CHAPTERS ──────────────────────────────────────────────────────────

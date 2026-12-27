@@ -24,11 +24,13 @@ export class ScriptHangError extends Error {
 }
 
 export class ScriptWorkerHost {
-  constructor({ scriptCode, scriptName = '', timeoutMs = 1000, workerFactory = null }) {
+  constructor({ scriptCode, scriptName = '', timeoutMs = 1000, workerFactory = null, onUnsupported = null }) {
     this.scriptCode = scriptCode;
     this.scriptName = scriptName;
     this.timeoutMs = timeoutMs;
     this.workerFactory = workerFactory;
+    // The script needs something a worker cannot do; run it on the main thread.
+    this.onUnsupported = onUnsupported;
     this.worker = null;
     this.messageId = 0;
     this.pendingCallbacks = new Map();
@@ -58,6 +60,10 @@ export class ScriptWorkerHost {
 
   _handleMessage(data) {
     const { id, type, error } = data || {};
+    if (type === 'unsupported') {
+      this.onUnsupported?.(error);
+      return;
+    }
     const cb = this.pendingCallbacks.get(id);
     if (!cb) return;
 

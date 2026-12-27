@@ -22,6 +22,7 @@
  * computeClipSubLanes helper the scene itself uses, so overlap stacking during
  * the drag matches what the drop will actually produce.
  */
+import { cuesOf } from '../engine/cues.js';
 import {
   CLIP_TOP_INSET,
   CLIP_VERTICAL_MARGIN,
@@ -138,6 +139,8 @@ export function dragPreviewUpdates(previews, clips, onlyIds = null) {
     // which has no cheap equality check (a fresh array each frame) — always
     // kept when present.
     if (updates.components) next.components = updates.components;
+    // Cues: a flag drag, or a left trim (shiftCues) - same array when untouched.
+    if (updates.cues && (!clip || updates.cues !== clip.cues)) next.cues = updates.cues;
     if (Object.keys(next).length === 0) continue;
     batch.push({ id, updates: next });
   }
@@ -254,6 +257,7 @@ function previewGeometry(entry, lane, row, pps) {
     // A phrase edit previews its new components (SubtitleTrack.phrases) on the
     // card without touching the committed scene; drawTimeline reads this.
     previewComponents: entry.updates?.components || null,
+    previewCues: entry.updates?.cues ? cuesOf(entry.updates) : null,
     x: startTime * pps,
     width,
     y: rowY + CLIP_TOP_INSET + (isTransition ? 0 : laneIndex * height),

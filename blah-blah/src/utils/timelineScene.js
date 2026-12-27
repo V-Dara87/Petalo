@@ -57,6 +57,7 @@ import { findTransitionNeighbours } from '../engine/renderPipeline.js';
 import { getTransitionClipComponent } from '../engine/ecs.js';
 import { getTransitionPreset } from '../engine/glTransitions.js';
 import { getSubtitleTrack } from './subtitlePhraseEdit.js';
+import { cuesOf } from '../engine/cues.js';
 
 /** Top margin inside a row, matching `.timeline-clip-card`'s `top: 5px`. */
 export const CLIP_TOP_INSET = 5;
@@ -105,6 +106,7 @@ export const CLIP_ZONES = Object.freeze({
   PHRASE_TRIM_RIGHT: 'phrase-trim-right',
   FADE_IN: 'fade-in',
   FADE_OUT: 'fade-out',
+  CUE: 'cue',
 });
 
 /** Half the size of a fade handle's hit box (the drawn square is smaller). */
@@ -135,6 +137,47 @@ export function fadeHandlePositions(item) {
 }
 
 /** True for the three zones that belong to a subtitle phrase block. */
+/** A Cue's flag: a small name tag on the card's bottom edge (engine/cues.js). */
+export const CUE_FLAG_HEIGHT_PX = 12;
+const CUE_FLAG_CHAR_PX = 5.2;
+const CUE_FLAG_MIN_PX = 8;
+const CUE_FLAG_MAX_PX = 120;
+
+/**
+ * The visible Cue flags of a card, in content space: `[{ cue, x, y, width,
+ * height }]`, `x` being the exact moment. A flag is cut short where the next
+ * one starts, so the names never overlap. During a drag the pending Cues arrive
+ * as `item.previewCues` (utils/dragPreview.js).
+ */
+export function cueFlags(item) {
+  const cues = item?.previewCues || item?.cues;
+  if (!cues || cues.length === 0 || item.kind === 'transition') return [];
+  const duration = item.duration ?? item.clip?.duration;
+  if (!(duration > 0)) return [];
+  const pps = item.width / duration;
+  const shown = cues.filter((c) => c.time >= 0 && c.time <= duration);
+  const height = Math.min(CUE_FLAG_HEIGHT_PX, item.height / 2);
+  const right = item.x + item.width;
+  return shown.map((cue, i) => {
+    // A Cue at the very end would have its flag outside the card.
+    const x = Math.min(item.x + cue.time * pps, right - 1);
+    const next = i + 1 < shown.length ? item.x + shown[i + 1].time * pps : right;
+    const wanted = Math.min(CUE_FLAG_MAX_PX, Math.max(CUE_FLAG_MIN_PX, cue.name.length * CUE_FLAG_CHAR_PX + 8));
+    const width = Math.max(3, Math.min(wanted, next - x));
+    return { cue, x, y: item.y + item.height - height, width, height };
+  });
+}
+
+/** The Cue flag under a point, or null (the last one wins, as it is on top). */
+export function hitTestCue(item, x, y) {
+  const flags = cueFlags(item);
+  for (let i = flags.length - 1; i >= 0; i -= 1) {
+    const f = flags[i];
+    if (y >= f.y - 2 && x >= f.x - 4 && x <= f.x + Math.max(f.width, 5)) return f.cue;
+  }
+  return null;
+}
+
 export function isPhraseZone(zone) {
   return zone === CLIP_ZONES.PHRASE_BODY
     || zone === CLIP_ZONES.PHRASE_TRIM_LEFT
@@ -201,7 +244,7 @@ export function cursorForZone(zone) {
   if (zone === CLIP_ZONES.TRANSITION_EDGE_LEFT || zone === CLIP_ZONES.TRANSITION_EDGE_RIGHT) return 'col-resize';
   if (zone === CLIP_ZONES.PHRASE_TRIM_LEFT || zone === CLIP_ZONES.PHRASE_TRIM_RIGHT) return 'col-resize';
   if (zone === CLIP_ZONES.PICKWHIP) return 'grab';
-  if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) return 'ew-resize';
+  if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT || zone === CLIP_ZONES.CUE) return 'ew-resize';
   return 'grab';
 }
 
@@ -401,6 +444,11 @@ export function buildTimelineScene({
         item.subtitlePhrases = [...subtitleTrack.phrases].sort((a, b) => a.startTime - b.startTime);
       }
 
+      if (!isTransition && clip.cues) {
+        const cues = cuesOf(clip);
+        if (cues.length > 0) item.cues = cues;
+      }
+
       if (isTransition) {
         // Preset label + orphan warning, matching TransitionClipItem.jsx: an
         // orphan sits on no real cut (a neighbour was moved or trimmed away),
@@ -529,6 +577,12 @@ export function buildTimelineScene({
       const boxBottom = item.y + item.height;
       if (x < item.x || x > item.x + item.width) continue;
       if (y < boxTop || y > boxBottom) continue;
+
+      // A Cue flag is small and drawn on top, so it wins over everything else.
+      if (item.cues && !item.isLocked) {
+        const cue = hitTestCue(item, x, y);
+        if (cue) return { type: 'clip', item, clipId: item.id, zone: CLIP_ZONES.CUE, cueId: cue.id, clip: item.clip };
+      }
 
       // A phrase block inside a subtitle clip's strip wins over the card body.
       if (item.kind !== 'transition' && !item.isLocked && item.subtitlePhrases) {

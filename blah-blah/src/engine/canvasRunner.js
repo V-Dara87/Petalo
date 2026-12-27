@@ -15,6 +15,10 @@ import { Tween } from './motionTween.js';
 import { pushRuntimeError, withScriptConsole } from './scriptConsole.js';
 import { globalFrameCache } from './frameCache.js';
 import { DrawContext } from '../../packages/blahblah-sdk/index.js';
+import { createScriptHost } from './scriptMedia.js';
+import { renderScriptShader } from './scriptShader.js';
+import { makeAudioReader } from './scriptAudio.js';
+import { makeCueReader, cueStamp } from './cues.js';
 
 // ─── Frame-cache key helpers ────────────────────────────────────────────────
 const REFERENCE_FIELD_TYPES = new Set(['entity', 'asset', 'struct', 'struct[]', 'asset[]', 'entity[]']);
@@ -129,11 +133,42 @@ export const SCRIPT_MOUNT_NAMESPACE_PREFIX = '@';
 // re-run on the main thread, which is the freeze this path exists to prevent.
 const workerFallbackCodes = new Map(); // mountKey -> code string that failed in a worker
 const WORKER_INCOMPATIBLE_SOURCE =
-  /\b(container|document|window|globalThis|self|renderer|THREE|WebGL|AudioContext|Image|FontFace|ResizeObserver|IntersectionObserver|MutationObserver|HTMLElement|Node|appendChild|createElement|querySelector|getElementById)\b/;
+  /\b(audio|footage|shader|loadImage|playOneShot|play|container|document|window|globalThis|self|renderer|THREE|WebGL|AudioContext|Image|FontFace|ResizeObserver|IntersectionObserver|MutationObserver|HTMLElement|Node|appendChild|createElement|querySelector|getElementById)\b/;
 // Inspector action buttons call methods on the LIVE instance
 // (scriptActions.js), which a worker cannot expose; those scripts stay on the
 // main thread so their actions keep working.
 const WORKER_ACTION_BUTTON_SOURCE = /\bbutton\s*\(|type\s*:\s*['"]button['"]/;
+
+/** The script draws the picture below it, so the caller must supply `footage`. */
+const FOOTAGE_SOURCE = /\.\s*(footage|shader)\s*\(/;
+export function scriptUsesFootage(scriptCode) {
+  return FOOTAGE_SOURCE.test(scriptCode || '');
+}
+
+/** The script reads the timeline's sound: its frames depend on other clips. */
+const AUDIO_SOURCE = /\baudio\b/;
+
+/**
+ * Props with every asset reference turned into plain data, so they can be
+ * posted to the Worker (which rebuilds the references). Null when a prop cannot
+ * cross: an entity reference reads live project state through functions.
+ */
+function packWorkerProps(value) {
+  if (typeof value === 'function') return null;
+  if (!value || typeof value !== 'object') return { value };
+  if (typeof value.exists === 'function') {
+    if (typeof value.loadImage !== 'function') return null; // EntityRef
+    const { id, name, src, type, duration } = value;
+    return { value: { __petaloAsset: { id, name, src, type, duration } } };
+  }
+  const out = Array.isArray(value) ? [] : {};
+  for (const [key, item] of Object.entries(value)) {
+    const packed = packWorkerProps(item);
+    if (!packed) return null;
+    out[key] = packed.value;
+  }
+  return { value: out };
+}
 
 function canRunScriptInWorker(scriptCode) {
   return Boolean(
@@ -206,6 +241,8 @@ function mountScriptInWorker(mountKey, {
     scriptCode: getCompiledModuleCode(scriptCode),
     scriptName,
     timeoutMs: 1000,
+    // e.g. an SVG, which only the main thread can decode.
+    onUnsupported: (reason) => handleWorkerCallFailure(mountKey, record, new Error(reason)),
   });
   const record = {
     mode: 'worker',
@@ -219,6 +256,7 @@ function mountScriptInWorker(mountKey, {
     scriptName,
     scriptCode,
     lastLocalTime: null,
+    lastParams: null,
   };
   mountedInstances.set(mountKey, record);
 
@@ -228,10 +266,12 @@ function mountScriptInWorker(mountKey, {
       await host.attachOffscreenCanvas(offscreen);
       await host.mount(mountArgs);
       record.pending = false;
+      drawLatestFrame(mountKey, record);
     } catch (err) {
       record.pending = false;
       record.workerFailed = true;
       workerFallbackCodes.set(mountKey, scriptCode);
+      const wasLive = mountedInstances.get(mountKey) === record;
       disposeWorkerRecord(mountKey, record);
       if (err instanceof ScriptHangError) {
         // Never re-run a frozen script on the main thread: that is exactly the
@@ -243,6 +283,7 @@ function mountScriptInWorker(mountKey, {
           `[canvasRunner] Worker execution failed for "${scriptName || 'script'}"; using the main thread:`,
           err,
         );
+        if (wasLive) redrawOnMainThread(record);
       }
     }
   })();
@@ -250,11 +291,25 @@ function mountScriptInWorker(mountKey, {
   return true;
 }
 
+// Frames asked for while a Worker was starting (or that it could not draw) are
+// drawn as soon as something can: while paused, no later frame would do it and
+// the clip stayed blank.
+function drawLatestFrame(mountKey, record) {
+  if (mountedInstances.get(mountKey) === record && record.lastParams) updateCanvasComponent(record.lastParams);
+}
+
+function redrawOnMainThread(record) {
+  if (!record.lastParams) return;
+  updateCanvasComponent(record.lastParams);
+  notifyLateRedraw();
+}
+
 /** Handle a failed seek/update: fall back to the main thread, or disable a hang. */
 function handleWorkerCallFailure(mountKey, record, err) {
   if (record.workerFailed) return;
   record.workerFailed = true;
   workerFallbackCodes.set(mountKey, record.scriptCode);
+  const wasLive = mountedInstances.get(mountKey) === record;
   disposeWorkerRecord(mountKey, record);
   if (err instanceof ScriptHangError) {
     failedConstructors.set(mountKey, record.scriptCode);
@@ -264,6 +319,7 @@ function handleWorkerCallFailure(mountKey, record, err) {
       `[canvasRunner] Worker call failed for "${record.scriptName || 'script'}"; using the main thread:`,
       err,
     );
+    if (wasLive) redrawOnMainThread(record);
   }
 }
 
@@ -322,12 +378,19 @@ export function updateCanvasComponent({
   startTime = 0,
   allEntities = [],
   allAssets = [],
+  tracks = [],
+  // The clip's Cues (engine/cues.js), read by the script as `cue('name')`.
+  cues = null,
+  // Canvas holding everything below this clip, for draw.footage / draw.shader
+  // (only needed when scriptUsesFootage(scriptCode)).
+  footage = null,
   // Live preview opts in (useCanvasScriptDriver.js). Export keeps the pooled
   // main-thread renderer because it rasterizes the container's canvas itself.
   allowWorker = false,
 }) {
   if (!scriptCode || !container) return;
 
+  const params = arguments[0];
   const mountKey = mountKeyFor(entityId, scriptId);
   let mounted = mountedInstances.get(mountKey);
 
@@ -389,11 +452,28 @@ export function updateCanvasComponent({
     timeLeft,
     timelineTime: effStartTime + localTime,
   };
+  const usesWorker = allowWorker && canRunScriptInWorker(scriptCode);
+  const workerProps = usesWorker || mounted?.mode === 'worker' ? packWorkerProps(effProps)?.value : null;
  
+  /** Give the script's draw calls this frame's footage and shader time. */
+  function prepareHost(record) {
+    if (!record.host) return;
+    record.lastParams = params;
+    record.host.footage = footage;
+    record.host.shader = (options) => renderScriptShader({ ...options, time: localTime });
+    if (record.instance && typeof record.instance === 'object') record.instance.__host = record.host;
+  }
+  const helperArgs = (record) => ({
+    cue: makeCueReader(cues, localTime),
+    audio: makeAudioReader({
+      entities: allEntities, tracks, mediaAssets: allAssets, time: effStartTime + localTime, host: record.host,
+    }),
+  });
+
   if (needsRemount) {
     // Prefer the Worker for scripts that do not need the live DOM. Any previous
     // instance is torn down first so only one canvas is ever in the container.
-    if (allowWorker && canRunScriptInWorker(scriptCode)) {
+    if (usesWorker && workerProps) {
       globalFrameCache.invalidateEntity(entityId);
       if (mounted) {
         if (mounted.mode === 'worker') {
@@ -415,14 +495,18 @@ export function updateCanvasComponent({
         canvasWidth: effWidth,
         canvasHeight: effHeight,
         mountArgs: {
-          props: effProps,
+          props: workerProps,
+          cues,
           canvasWidth: effWidth,
           canvasHeight: effHeight,
           aspect: effHeight > 0 ? effWidth / effHeight : 1,
           ...timingArgs,
         },
       });
-      if (started) return;
+      if (started) {
+        mountedInstances.get(mountKey).lastParams = params;
+        return;
+      }
     }
 
     globalFrameCache.invalidateEntity(entityId);
@@ -471,8 +555,22 @@ export function updateCanvasComponent({
       lastLocalTime: null,
       controller: new AbortController(),
       mountFailed: false,
+      host: null,
+      lastParams: null,
     };
     mountedInstances.set(mountKey, mounted);
+    const record = mounted;
+    // The preview draws the script again once its images / sounds have landed.
+    // Export pools wait instead (settleCanvasComponent), so they skip this.
+    record.host = createScriptHost({
+      onReady: () => {
+        if (String(entityId).startsWith(SCRIPT_MOUNT_NAMESPACE_PREFIX)) return;
+        if (mountedInstances.get(mountKey) === record && record.lastParams) {
+          updateCanvasComponent(record.lastParams);
+          notifyLateRedraw();
+        }
+      },
+    });
 
     // Expose size and aspect directly on the instance so user scripts can access
     // this.canvasWidth / this.canvasHeight / this.aspect without manual boilerplate
@@ -481,6 +579,7 @@ export function updateCanvasComponent({
       instance.canvasHeight = effHeight;
       instance.aspect = effHeight > 0 ? effWidth / effHeight : 1;
     }
+    prepareHost(mounted);
 
     const onMountThrew = safeCall(instance, 'onMount', {
       container,
@@ -493,7 +592,17 @@ export function updateCanvasComponent({
       tween: Tween,
       Tween,
       ...timingArgs,
-    }, scriptName, scriptCode);
+      ...helperArgs(mounted),
+    }, scriptName, scriptCode, (result) => {
+      // An async onMount counts as loading until it settles.
+      if (typeof result?.then !== 'function') return;
+      const { signal } = mounted.controller;
+      mounted.host.track(result.then(() => {}, (err) => {
+        if (!signal.aborted) {
+          pushRuntimeError(formatRuntimeError(err, 'error in onMount()', scriptName), scriptName || 'script');
+        }
+      }));
+    });
 
     if (onMountThrew) {
       // Without a successful onMount the instance has no usable state: calling
@@ -534,17 +643,20 @@ export function updateCanvasComponent({
     tween: Tween,
     Tween,
     ...timingArgs,
+    ...(mounted?.host && mounted.mode !== 'worker' ? helperArgs(mounted) : null),
   };
   // Worker-mode instances are driven entirely by messages. The host watchdog
   // turns an infinite loop into a ScriptHangError rather than a frozen editor.
   if (mounted?.mode === 'worker') {
+    mounted.lastParams = params;
     if (mounted.pending) return;
     const record = mounted;
     const payload = {
       time: localTime,
       frame,
       fps,
-      props: effProps,
+      props: workerProps,
+      cues,
       canvasWidth: effWidth,
       canvasHeight: effHeight,
       aspect: effHeight > 0 ? effWidth / effHeight : 1,
@@ -556,10 +668,12 @@ export function updateCanvasComponent({
     if (scrub) {
       record.host.seek(payload).catch((err) => handleWorkerCallFailure(mountKey, record, err));
     }
-    record.host.update(payload).catch((err) => handleWorkerCallFailure(mountKey, record, err));
+    record.host.update(payload).then(notifyLateRedraw, (err) => handleWorkerCallFailure(mountKey, record, err));
     record.lastLocalTime = localTime;
     return;
   }
+
+  prepareHost(mounted);
 
   if (isScrub && !mounted.mountFailed) {
     safeCall(mounted.instance, 'onSeek', seekArgs, scriptName, scriptCode);
@@ -621,10 +735,13 @@ export function updateCanvasComponent({
   // every frame. Anything the resolution step could change (entity / asset
   // references) is folded in through the identity of the entity and asset
   // lists, so editing a referenced entity still invalidates the frame.
-  const refStamp = schemaHasReferences(schema)
-    ? `:r${identityStamp(allEntities)}.${identityStamp(allAssets)}`
-    : '';
-  const cacheKey = has2dCtx
+  const usesAudio = AUDIO_SOURCE.test(scriptCode);
+  const refStamp = (schemaHasReferences(schema) || usesAudio
+    ? `:r${identityStamp(allEntities)}.${identityStamp(allAssets)}${usesAudio ? `.${identityStamp(tracks)}` : ''}`
+    : '') + (cues?.length ? `:c${cueStamp(cues)}` : '');
+  // A frame made from footage depends on whatever the video element shows, so
+  // it is never cached.
+  const cacheKey = has2dCtx && !scriptUsesFootage(scriptCode)
     ? globalFrameCache.generateKey(entityId, scriptId, scriptCode, props, frame, effWidth, effHeight, `${effDuration}:${effStartTime}${refStamp}`)
     : null;
 
@@ -659,16 +776,73 @@ export function updateCanvasComponent({
       tween: Tween,
       Tween,
       ...timingArgs,
+      ...helperArgs(mounted),
     }, scriptName, scriptCode);
 
     // If render succeeded, store snapshot in RAM preview cache
-    if (!threw && has2dCtx && cacheKey && mounted.instance?.canvas) {
+    // (not while something is loading: that frame is incomplete).
+    if (!threw && has2dCtx && cacheKey && mounted.instance?.canvas && !mounted.host.isPending) {
       globalFrameCache.set(entityId, cacheKey, mounted.instance.canvas, effWidth, effHeight);
     }
   }
 }
 
  
+/** Longest an export waits for one script's images / sounds / async onMount. */
+const SETTLE_TIMEOUT_MS = 15_000;
+
+/**
+ * updateCanvasComponent for a still or an exported frame: when the script is
+ * still loading something, wait for it and draw again, so the first frame of a
+ * clip is complete. Something that never finishes is waited for once.
+ */
+export async function settleCanvasComponent(params) {
+  updateCanvasComponent(params);
+  const mountKey = mountKeyFor(params.entityId, params.scriptId);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const host = mountedInstances.get(mountKey)?.host;
+    if (!host?.isPending) return;
+    let timer;
+    const done = await Promise.race([
+      host.whenSettled().then(() => true),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(false), SETTLE_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (!done) {
+      console.warn(`[canvasRunner] "${params.scriptName || 'script'}" was still loading after ${SETTLE_TIMEOUT_MS / 1000}s; its frames may be incomplete.`);
+      host.abandon();
+    }
+    updateCanvasComponent(params);
+  }
+}
+
+const lateRedrawListeners = new Set();
+function notifyLateRedraw() {
+  for (const listener of lateRedrawListeners) listener();
+}
+
+/**
+ * Called when a preview script changed its canvas after the frame that asked
+ * for it (its images landed, or its Worker finished), so whoever read that
+ * canvas can read it again. Returns an unsubscribe function.
+ */
+export function onLateScriptRedraw(listener) {
+  lateRedrawListeners.add(listener);
+  return () => lateRedrawListeners.delete(listener);
+}
+
+/**
+ * What a script currently shows in the live preview: { canvas, fills } or null.
+ * `fills`: the canvas is stretched over the whole frame.
+ */
+export function getLiveScriptCanvas(entityId, scriptId = '') {
+  const record = mountedInstances.get(mountKeyFor(entityId, scriptId));
+  if (!record || record.container?.childElementCount !== 1) return null;
+  if (record.mode === 'worker') return record.pending ? null : { canvas: record.canvas, fills: true };
+  const canvas = record.instance?.canvas;
+  return canvas && canvas === record.container.firstElementChild ? { canvas, fills: false } : null;
+}
+
 export function unmountCanvasComponent(entityId, scriptId = '') {
   const mountKey = mountKeyFor(entityId, scriptId);
   const mounted = mountedInstances.get(mountKey);
@@ -685,6 +859,7 @@ export function unmountCanvasComponent(entityId, scriptId = '') {
     return;
   }
   mounted.controller?.abort();
+  mounted.host?.dispose();
   safeCall(mounted.instance, 'onUnmount', { container: mounted.container }, mounted.scriptName, mounted.scriptCode);
   // onUnmount has run (it may still want to read the DOM), now clear out what
   // the instance left in the container and release its GPU resources.
@@ -753,7 +928,7 @@ function removeInstanceDom(instance, container) {
  * (including "the script does not implement it"), so callers can react to a
  * failed onMount.
  */
-function safeCall(instance, methodName, args, scriptName, scriptCode) {
+function safeCall(instance, methodName, args, scriptName, scriptCode, onResult = null) {
   const fn = instance?.[methodName];
   if (typeof fn !== 'function') return false;
   // A script disabled for a runaway callback (an infinite or very heavy
@@ -763,7 +938,10 @@ function safeCall(instance, methodName, args, scriptName, scriptCode) {
   if (methodName !== 'onUnmount' && isScriptDisabled(scriptCode)) return false;
   try {
     const t0 = nowMs();
-    withScriptConsole(scriptName || 'script', () => fn.call(instance, args));
+    withScriptConsole(scriptName || 'script', () => {
+      const result = fn.call(instance, args);
+      onResult?.(result);
+    });
     const elapsed = nowMs() - t0;
     // Budgets come from scriptRunner.js so onMount (one-time setup) is allowed
     // to take far longer than onUpdate/onSeek/onStart (per-frame work).

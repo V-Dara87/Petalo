@@ -479,3 +479,23 @@ test('MCP - dryRun previews a removal, the session checkpoint undoes edits', asy
   const project = JSON.parse(await fs.readFile(path.join(dir, 'project.json'), 'utf8'));
   assert.ok(!project.tracks.some((t) => t.name === 'Extra'));
 });
+
+test('MCP - cues follow a retime', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'blahblah-mcp-cue-'));
+  try {
+    await handleToolCall('blahblah_project_init', { dir, name: 'Cues' });
+    const file = path.join(dir, 'project.json');
+    const project = JSON.parse(await fs.readFile(file, 'utf8'));
+    project.entities = [{ id: 'c', name: 'Clip', trackId: project.tracks[0].id, startTime: 2, duration: 10, type: 'script', components: [], keyframes: {} }];
+    await fs.writeFile(file, JSON.stringify(project));
+
+    await handleToolCall('blahblah_cue_set', { dir, clip: 'Clip', name: 'grass', at: 6 });
+    await handleToolCall('blahblah_timeline_retime', { dir, speed: 2 });
+    const cues = await handleToolCall('blahblah_cue_list', { dir });
+    assert.deepEqual(cues.map((c) => [c.name, c.time, c.at]), [['grass', 2, 3]]);
+    await handleToolCall('blahblah_cue_remove', { dir, clip: 'c', name: 'grass' });
+    assert.deepEqual(await handleToolCall('blahblah_cue_list', { dir }), []);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -55,9 +55,16 @@ you change anything.
    inside its parent's time window: run \`blahblah timeline check\` after
    moving clips.
 4. To make room or close a gap, use \`blahblah timeline ripple-insert\` and
-   \`ripple-close\` instead of moving clips one by one.
+   \`ripple-close\` instead of moving clips one by one. To make the whole video
+   faster or slower use \`blahblah timeline retime --speed 1.2 --keep-speed <musicTrack>\`.
 5. Sound: \`blahblah audio fade\` for fades, \`blahblah audio duck\` to lower
    music under the voice, \`blahblah timeline cut-silence\` to cut pauses.
+6. Timing inside a script: read a cue (\`cue.progress('grass', 0.35, 7)\`), never a
+   time written in the code. The owner drags the cue's flag on the timeline;
+   you set it with \`blahblah cue set --id <clip> --name grass --at <sec>\`.
+7. In canvas scripts: \`draw.image(props.picture)\` for images, \`draw.footage()\` and
+   \`draw.shader(glsl)\` for effects on the picture below, \`audio.level('Track')\` and
+   \`audio.beat('Track')\` to react to sound.
 
 ## How to check your work
 

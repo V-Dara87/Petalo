@@ -30,7 +30,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { getCompiledReactComponent, detectScriptKind } from './scriptRunner.js';
-import { updateCanvasComponent, unmountCanvasComponent, SCRIPT_MOUNT_NAMESPACE_PREFIX } from './canvasRunner.js';
+import { settleCanvasComponent, scriptUsesFootage, unmountCanvasComponent, SCRIPT_MOUNT_NAMESPACE_PREFIX } from './canvasRunner.js';
 import {
   computeActiveEntitiesAtTime,
   resolveTransitionFramePlan,
@@ -595,7 +595,17 @@ export async function drawExportFrame({
   // Export-time motion blur: `{ enabled, samples, shutterAngle }` (see
   // motionBlur.js). Null/undefined/disabled = exactly the old behaviour.
   motionBlur = null,
+  // The three options below are for the preview's footage scripts, which need the
+  // picture under one clip (hooks/useCanvasScriptDriver.js):
+  // stop before drawing this entity;
+  stopBeforeId = null,
+  // the frame's already resolved entities (skips computing them again);
+  computedEntities = null,
+  // (entityId, scriptId) => { canvas, fills } | null, a script canvas the
+  // preview has just drawn, used instead of running that script a second time.
+  liveScriptCanvas = null,
 }) {
+  const frameCtx = ctx;
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
  
@@ -604,7 +614,7 @@ export async function drawExportFrame({
   const H = projectHeight > 0 ? projectHeight : height;
   const fit = Math.min(width / W, height / H);
  
-  const computed = computeActiveEntitiesAtTime({
+  const computed = computedEntities || computeActiveEntitiesAtTime({
     entities,
     tracks,
     scripts,
@@ -691,6 +701,18 @@ export async function drawExportFrame({
           s.id === `script-${comp.scriptName}`
       );
       return def?.code ? detectScriptKind(def.code) : null;
+    };
+
+    // Layers are drawn bottom to top, so at the moment a script is drawn the
+    // frame canvas holds exactly what is below it (draw.footage / draw.shader).
+    const captureFootage = () => {
+      const canvas = getFootageScratch(Math.round(W * fit), Math.round(H * fit));
+      canvas.getContext('2d').drawImage(
+        frameCtx.canvas,
+        (width - W * fit) / 2, (height - H * fit) / 2, W * fit, H * fit,
+        0, 0, canvas.width, canvas.height,
+      );
+      return canvas;
     };
 
     // Draws ONE resolved layer item onto `ctx`. `ctx` shadows the frame ctx on
@@ -851,8 +873,18 @@ export async function drawExportFrame({
           const kind = detectScriptKind(scriptDef.code);
  
           if (kind === 'canvas') {
+            const live = liveScriptCanvas?.(entity.id, comp.scriptId);
+            if (live) {
+              const lw = live.fills ? W : live.canvas.width;
+              const lh = live.fills ? H : live.canvas.height;
+              target.save();
+              applyTransform(target, overlayTransform, drawW, drawH, pivotBase.w, pivotBase.h);
+              target.drawImage(live.canvas, -lw / 2, -lh / 2, lw, lh);
+              target.restore();
+              continue;
+            }
             const container = canvasContainers.getContainer(entity.id, comp.scriptId, { width: W, height: H });
-            updateCanvasComponent({
+            await settleCanvasComponent({
               entityId: canvasContainers.scriptMountId
                 ? canvasContainers.scriptMountId(entity.id)
                 : entity.id,
@@ -884,6 +916,9 @@ export async function drawExportFrame({
               // silently blank specifically during export.
               allEntities: entities,
               allAssets: mediaAssets,
+              tracks,
+              cues: entity.cues,
+              footage: scriptUsesFootage(scriptDef.code) ? captureFootage() : null,
             });
             try {
               await drawCanvasContainerContents(target, container, overlayTransform, drawW, drawH, pivotBase);
@@ -1046,6 +1081,7 @@ export async function drawExportFrame({
     };
 
     for (const item of drawOrder) {
+      if (stopBeforeId && item.entity.id === stopBeforeId) break;
       await drawItemWithBlur(item);
     }
   } finally {
@@ -1114,6 +1150,19 @@ const layerScratchPool = new Map();
  * the whole export. Least-recently-used entries are dropped past the cap.
  */
 const MAX_SCRATCH_CANVASES = 6;
+
+let footageScratch = null;
+/** Opaque canvas a frame's lower layers are copied into for a script. */
+function getFootageScratch(width, height) {
+  if (!footageScratch) footageScratch = document.createElement('canvas');
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  if (footageScratch.width !== w || footageScratch.height !== h) {
+    footageScratch.width = w;
+    footageScratch.height = h;
+  }
+  return footageScratch;
+}
 
 function getLayerScratch(width, height) {
   const w = Math.max(1, Math.round(width));

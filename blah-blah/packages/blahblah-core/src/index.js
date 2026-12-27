@@ -9,6 +9,7 @@ export * from './bridge.js';
 export * from './subtitles.js';
 export * from './history.js';
 export * from './timeline.js';
+export * from './cues.js';
 export * from './chapters.js';
 export * from './silence.js';
 export * from './audio.js';

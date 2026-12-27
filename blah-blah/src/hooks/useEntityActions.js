@@ -1,3 +1,4 @@
+import { cropCues, shiftCues, splitCues } from '../engine/cues';
 import { isTimelineDragging } from '../utils/dragState';
 import { useCallback, useRef } from 'react';
 import {
@@ -254,7 +255,13 @@ export function useEntityActions({
         return c;
       }) || [];
       setEntities((prev) => prev.map((e) => e.id === entityId
-        ? { ...e, startTime: playhead, duration: end - playhead, components: newComponents }
+        ? {
+          ...e,
+          startTime: playhead,
+          duration: end - playhead,
+          components: newComponents,
+          ...(e.cues ? { cues: shiftCues(e.cues, trimmedAmount) } : {}),
+        }
         : e
       ));
     } else if (direction === 'after') {
@@ -483,7 +490,9 @@ export function useEntityActions({
         return JSON.parse(JSON.stringify(c));
       }) || [];
  
+      const [cuesFirst, cuesSecond] = target.cues ? splitCues(target.cues, part1Dur) : [];
       const part1 = { ...target, name: `${target.name}_001`, duration: part1Dur };
+      if (cuesFirst) part1.cues = cuesFirst;
       if (subtitleFirst) {
         part1.components = target.components.map(c => (c.type === 'SubtitleTrack' ? subtitleFirst : c));
       }
@@ -496,6 +505,7 @@ export function useEntityActions({
         startTime: part2Start,
         duration: part2Dur,
         components: part2Components,
+        ...(cuesSecond ? { cues: cuesSecond } : {}),
       };
  
       updatedMap.set(target.id, part1);
@@ -593,6 +603,7 @@ export function useEntityActions({
           startTime: segStartTime,
           duration: segDur,
           components: primaryComponents,
+          ...(primaryEntity.cues ? { cues: cropCues(primaryEntity.cues, seg.start, segDur) } : {}),
         };
  
         if (isFirst) {
@@ -621,6 +632,7 @@ export function useEntityActions({
             startTime: segStartTime,
             duration: segDur,
             components: childComponents,
+            ...(child.cues ? { cues: cropCues(child.cues, seg.start, segDur) } : {}),
           };
  
           if (isFirst) {
@@ -719,6 +731,7 @@ export function useEntityActions({
               startTime: segStartTime,
               duration: segDur,
               components: compPrim,
+              ...(liveClip.cues ? { cues: cropCues(liveClip.cues, seg.start, segDur) } : {}),
             };
  
             if (isFirst) updatedMap.set(liveClip.id, pSlice);
@@ -743,6 +756,7 @@ export function useEntityActions({
                 startTime: segStartTime,
                 duration: segDur,
                 components: compCh,
+                ...(ch.cues ? { cues: cropCues(ch.cues, seg.start, segDur) } : {}),
               };
  
               if (isFirst) updatedMap.set(ch.id, chSlice);

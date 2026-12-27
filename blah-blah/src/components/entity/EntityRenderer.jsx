@@ -290,6 +290,8 @@ export function EntityRenderer({
     fallbackResolution: FALLBACK_RESOLUTION,
     entities,
     mediaAssets,
+    tracks,
+    videoRefs,
   });
  
   // Viewport gizmo — drag-to-move / drag-to-rotate directly on the

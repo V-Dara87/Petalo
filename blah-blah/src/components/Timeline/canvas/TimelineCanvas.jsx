@@ -1,13 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, startTransition, Profiler } from 'react';
 import { perfBegin, perfEnd, perfTime, perfProfilerOnRender } from '../../../utils/perfLog';
-import { Scissors, Copy, ClipboardPaste, ArrowLeftToLine, Unlink, Link2, MessageSquarePlus, Sparkles } from 'lucide-react';
+import { Scissors, Copy, ClipboardPaste, ArrowLeftToLine, Unlink, Link2, MessageSquarePlus, Sparkles, Flag } from 'lucide-react';
 import { addNoteAt } from '../../../hooks/notesStore';
 import { DEFAULT_RANGE_SECONDS } from '../../../services/notesCore';
 import { rippleClipIds, rippleMinDelta } from '../../../utils/rippleMove';
-import { buildTimelineScene, CLIP_ZONES, isPhraseZone, fadeComponentOf } from '../../../utils/timelineScene';
+import { buildTimelineScene, CLIP_ZONES, isPhraseZone, fadeComponentOf, cueFlags } from '../../../utils/timelineScene';
 import { getSubtitleTrack, replaceSubtitleTrack, movePhrase, resizePhrase } from '../../../utils/subtitlePhraseEdit';
 import { readTimelineTheme, drawTimelineScene, waveformRectFor, wantsWaveform, cursorForZone } from './drawTimeline';
 import { waveformWindowFor } from '../../../utils/waveformResolution';
+import { cuesOf, moveCueById, shiftCues, uniqueCueName, withCue } from '../../../engine/cues';
 import { computeDuckingByTrack } from '../../../engine/audioRenderPlan';
 import { getWaveformPeaks } from '../../../utils/audioWaveform';
 import { subscribePeaksUpdated } from '../../../services/peakCache';
@@ -836,6 +837,12 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         }
         return null;
       },
+      /** The client point of a clip's Cue flag, or null when it is off screen. */
+      findCue: (clipId, name) => {
+        const item = latestRef.current.scene?.byId.get(clipId);
+        const flag = item && cueFlags(item).find((f) => f.cue.name === name);
+        return flag ? toClient(flag.x + 2, flag.y + flag.height / 2) : null;
+      },
       /** A client point over bare lane space (no clip), or null. */
       findEmptyLanePoint: () => {
         const currentScene = latestRef.current.scene;
@@ -1273,6 +1280,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
               startTime: c.startTime + appliedDelta,
               duration: c.duration - appliedDelta,
               components: updatedComps || c.components,
+              // A Cue marks a moment of the video: it stays put on the timeline.
+              ...(c.cues ? { cues: shiftCues(c.cues, appliedDelta) } : {}),
             },
           };
         });
@@ -1508,6 +1517,67 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     window.addEventListener('pointercancel', onUp);
     window.addEventListener('keydown', onKeyDown);
   }, [scrollRef, getSnappedTime, onSelectClip, onUpdateClip]);
+
+  /**
+   * Drag a Cue flag (CUE zone) along its clip. Snaps like a clip edge does; one
+   * commit per gesture, Escape cancels.
+   */
+  const startCueDrag = useCallback((event, hit) => {
+    const clip = hit.item.clip;
+    const { pixelsPerSecond: pps } = latestRef.current;
+    const cue = cuesOf(clip).find((c) => c.id === hit.cueId);
+    if (!clip || !pps || !cue) return;
+    const startX = event.clientX;
+    let latest = null;
+    let frameId = null;
+
+    const process = () => {
+      frameId = null;
+      if (!latest) return;
+      const at = getSnappedTime(clip.startTime + cue.time + (latest.clientX - startX) / pps);
+      setDragPreview([{ id: clip.id, updates: { cues: moveCueById(clip.cues, cue.id, at - clip.startTime, clip.duration) } }]);
+    };
+    const onMove = (moveEvent) => {
+      latest = moveEvent;
+      if (frameId == null) frameId = requestAnimationFrame(process);
+    };
+    const finish = () => {
+      if (frameId != null) cancelAnimationFrame(frameId);
+      dragActiveRef.current = false;
+      setTimelineDragging(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+    const onKeyDown = (keyEvent) => {
+      if (keyEvent.key !== 'Escape') return;
+      keyEvent.preventDefault();
+      finish();
+      clearDragPreview();
+    };
+    const onUp = () => {
+      if (latest) process();
+      const batch = dragPreviewUpdates(getDragPreview(), [clip]);
+      finish();
+      onSelectClip?.(clip.id);
+      if (batch.length > 0) {
+        holdPreviewUntilNextScene();
+        startTransition(() => {
+          batch.forEach((u) => onUpdateClip?.(u.id, u.updates));
+        });
+      } else {
+        clearDragPreview();
+      }
+    };
+
+    dragActiveRef.current = true;
+    setTimelineDragging(true);
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('keydown', onKeyDown);
+  }, [getSnappedTime, onSelectClip, onUpdateClip]);
 
   /**
    * Drag a clip's fade-in / fade-out handle (FADE_IN / FADE_OUT zone). The
@@ -1784,6 +1854,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startPhraseDrag(event, press.hit, zone === CLIP_ZONES.PHRASE_TRIM_LEFT ? 'left' : zone === CLIP_ZONES.PHRASE_TRIM_RIGHT ? 'right' : 'move');
           return;
         }
+        if (zone === CLIP_ZONES.CUE) {
+          pressRef.current = null;
+          startCueDrag(event, press.hit);
+          return;
+        }
         if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) {
           pressRef.current = null;
           startFadeDrag(event, press.hit, zone === CLIP_ZONES.FADE_IN ? 'in' : 'out');
@@ -1819,7 +1894,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     // (it has none), so it never matched: every pointer move over a clip or an empty
     // lane bumped hoverVersion, re-rendered this component and re-ran the draw effect
     // - hundreds of times per second, and the "Maximum update depth exceeded" error.
-    const nextHover = hit && hit.type === 'clip' ? { clipId: hit.clipId, zone: hit.zone, phraseId: hit.phraseId ?? null } : null;
+    const nextHover = hit && hit.type === 'clip' ? { clipId: hit.clipId, zone: hit.zone, phraseId: hit.phraseId ?? null, cueId: hit.cueId ?? null } : null;
     const prevHover = hoverRef.current;
     // Moving between phrase blocks (or phrase zones) of one clip only changes
     // which block is highlighted: update the ref and redraw directly, without a
@@ -1831,11 +1906,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     if (hoverChanged) {
       hoverRef.current = nextHover;
       setHoverVersion((v) => v + 1);
-    } else if (nextHover && prevHover.phraseId !== nextHover.phraseId) {
+    } else if (nextHover && (prevHover.phraseId !== nextHover.phraseId || prevHover.cueId !== nextHover.cueId)) {
       hoverRef.current = nextHover;
       schedule();
     }
-  }, [hitTestAtClientPoint, schedule, startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [hitTestAtClientPoint, schedule, startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startCueDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
   const handlePointerLeave = useCallback((event) => {
     if (lassoDragRef.current) return;
@@ -1860,6 +1935,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           startTrimDrag(event, press.hit, zone === CLIP_ZONES.TRIM_LEFT ? 'left' : 'right');
         } else if (zone === CLIP_ZONES.TRANSITION_EDGE_LEFT || zone === CLIP_ZONES.TRANSITION_EDGE_RIGHT) {
           startTransitionEdgeDrag(event, press.hit, zone === CLIP_ZONES.TRANSITION_EDGE_LEFT ? 'start' : 'end');
+        } else if (zone === CLIP_ZONES.CUE) {
+          startCueDrag(event, press.hit);
         } else if (zone === CLIP_ZONES.PICKWHIP) {
           startPickwhipDrag(event, press.hit);
         } else if (zone === CLIP_ZONES.FADE_IN || zone === CLIP_ZONES.FADE_OUT) {
@@ -1880,7 +1957,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       hoverRef.current = null;
       setHoverVersion((v) => v + 1);
     }
-  }, [startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startTransitionEdgeDrag, startPickwhipDrag]);
+  }, [startMoveDrag, startTrimDrag, startPhraseDrag, startFadeDrag, startCueDrag, startTransitionEdgeDrag, startPickwhipDrag]);
  
  
   /**
@@ -2106,8 +2183,10 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       ctxSelectionWillChangeRef.current = false;
     }
 
-    setCtxMenu({ x: event.clientX, y: event.clientY, clipId });
-  }, [hitTestAtClientPoint, onSelectClip]);
+    const point = contentPointAtClientPoint(event.clientX, event.clientY);
+    const time = point ? point.x / (latestRef.current.pixelsPerSecond || 1) : hit.item.startTime;
+    setCtxMenu({ x: event.clientX, y: event.clientY, clipId, time, cueId: hit.cueId ?? null });
+  }, [hitTestAtClientPoint, contentPointAtClientPoint, onSelectClip]);
 
   const runOnCtxSelection = useCallback((fn) => {
     closeCtxMenu();
@@ -2260,6 +2339,17 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   };
   const handleCtxSetParent = (parentId) => {
     onUpdateClip?.(ctxClip.id, { parentId });
+    closeCtxMenu();
+  };
+
+  const ctxCue = ctxMenu?.cueId ? cuesOf(ctxClip).find((c) => c.id === ctxMenu.cueId) : null;
+  const handleCtxAddCue = () => {
+    const at = getSnappedTime(ctxMenu.time) - ctxClip.startTime;
+    onUpdateClip?.(ctxClip.id, { cues: withCue(ctxClip.cues, uniqueCueName(ctxClip.cues), at, ctxClip.duration) });
+    closeCtxMenu();
+  };
+  const handleCtxDeleteCue = () => {
+    onUpdateClip?.(ctxClip.id, { cues: ctxClip.cues.filter((c) => c.id !== ctxCue.id) });
     closeCtxMenu();
   };
 
@@ -2545,6 +2635,19 @@ export const TimelineCanvas = memo(function TimelineCanvas({
               <Link2 size={12} /> Set Parent: {p.name}
             </button>
           ))}
+          {!ctxIsLocked && !ctxIsMulti && onUpdateClip && !isTransitionClipEntity(ctxClip) && (
+            <>
+              <div className="ctx-menu-divider" />
+              <button className="ctx-menu-item" onClick={handleCtxAddCue} title="A named moment this clip's scripts can use. Drag its flag to move it.">
+                <Flag size={12} style={{ color: '#f59e0b' }} /> Add Cue Here
+              </button>
+              {ctxCue && (
+                <button className="ctx-menu-item" onClick={handleCtxDeleteCue}>
+                  <Flag size={12} /> Delete Cue &quot;{ctxCue.name}&quot;
+                </button>
+              )}
+            </>
+          )}
           <div className="ctx-menu-divider" />
           <button className="ctx-menu-item" onClick={() => handleCtxAddNote(false)}>
             <MessageSquarePlus size={12} /> Add Note at {ctxIsMulti ? 'Selection' : 'Clip'} Start

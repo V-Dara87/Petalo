@@ -20,6 +20,7 @@ const SECTIONS = [
   { id: 'sequences', label: 'Seekable sequences', match: 'Seekable sequences' },
   { id: 'memoize', label: 'memoizeByProps', match: 'memoizeByProps' },
   { id: 'canvas', label: 'Canvas scripts', match: 'custom rendering' },
+  { id: 'pictures', label: 'Images, footage, cues, sound', match: 'Pictures, footage' },
   { id: 'gizmos', label: 'Script gizmos', match: 'Script gizmos' },
   { id: 'refs', label: 'entity / asset refs', match: 'Reference props' },
   { id: 'react', label: 'React scripts', match: 'custom React clip content' },
@@ -75,6 +76,7 @@ This document is the authoritative reference for writing user scripts (\`ScriptC
 > 6. **Prop Helpers**: Use \`num()\`, \`bool()\`, \`color()\`, \`text()\`, \`select()\`, \`asset()\`, \`entity()\`, \`font()\`, \`button()\`, \`group()\`, \`row()\`, and \`Presets\`. They are injected globally into script scope (no import needed).
 > 7. **Interactive Gizmos**: Implement \`getGizmos({ props, canvasWidth, canvasHeight })\` or add \`gizmo: true\` to props. In default \`space: 'local'\`, \`(0, 0)\` is the canvas center. Name position fields \`x\` and \`y\`.
 > 8. **Reference Props**: When using \`type: 'entity'\` or \`type: 'asset'\`, props resolve to \`EntityRef\` or \`AssetRef\` instances with helper methods like \`getTransform()\`, \`getAudioProgress(time)\`, \`getPhraseAt(localTime)\`, and \`playOneShot()\`. Always check \`prop?.exists()\`.
+> 9. **Images, footage, timing, sound**: use \`draw.image(props.img)\` (never \`new Image()\`), \`draw.footage()\` / \`draw.shader()\` for the picture below, \`cue.progress('name', dur, fallbackTime)\` instead of hard-coded times, and \`audio.level('Track')\` / \`audio.beat('Track')\`.
 
 ---
 
@@ -526,6 +528,71 @@ export default class MyCanvasThing extends CanvasComponent {
 - \`shapes.drawRoundedRect(ctx, x, y, w, h, r)\`, \`shapes.drawArrow(ctx, from, to, opts)\`
 - \`svgList(layer, data, keyFn, { tag, enter, update, exit })\`
 - \`mergeManualOverrides(autoList, manualList, key, fields)\`
+
+---
+
+## Pictures, footage, cues and sound (canvas scripts)
+
+### Images: \`draw.image(props.logo, options)\`
+
+The app loads, decodes and caches the image, redraws the preview when it lands, and the export waits for it. Never use \`new Image()\` or an async \`onMount\` for this.
+
+\`\`\`js
+export default canvasScript({
+  props: { hero: asset('image'), size: num(500) },
+  draw({ draw, props }) {
+    draw.image(props.hero, { x: 0, y: -200, width: props.size });      // keeps its shape
+    draw.image(props.hero, { x: 0, y: 300, width: 512, pixelated: true }); // sharp pixel art
+  },
+});
+\`\`\`
+
+Options: \`x, y, width, height, fit ('contain' | 'cover' | 'fill'), anchor ('center' | 'top-left'), crop {x, y, width, height}, rotation, flipX, flipY, pixelated, radius, filter, alpha, shadow\`.
+
+### Footage below the clip: \`draw.footage(options)\` and \`draw.shader(glsl, options)\`
+
+\`draw.footage()\` draws everything on the tracks below this clip, so a script can zoom, crop, repeat or tint it. \`crop\` is in canvas pixels from the top left. \`draw.shader()\` runs a pixel effect over it: write \`vec4 effect(vec2 uv)\`; \`pixel(uv)\`, \`resolution\`, \`time\` and your \`uniforms\` (number, \`[x, y]\`, \`'#rrggbb'\`) are ready to use.
+
+\`\`\`js
+export default canvasScript({
+  props: { amount: num(0.02, { min: 0, max: 0.2, step: 0.005 }) },
+  draw({ draw, props, cue }) {
+    draw.shader(\`vec4 effect(vec2 uv) {
+      uv.x += sin(uv.y * 40.0 + time * 6.0) * amount;
+      return pixel(uv);
+    }\`, { uniforms: { amount: props.amount * cue.progress('wave', 0.4, 1) } });
+    draw.footage({ crop: { x: 300, y: 700, width: 300, height: 300 }, x: 0, y: -500, width: 600, radius: 300 }); // a round magnifier
+  },
+});
+\`\`\`
+
+In a class script the origin is the top left; without \`x\` / \`y\` both still cover the whole frame.
+
+### Cues: named moments the user can drag
+
+Do not write times into the code (\`time < 5.15\`) or into seconds props. Read a Cue: a flag on the clip in the timeline, which the user drags and which follows trims, splits and speed changes. The last argument is the time (seconds from the clip's start) to use until the clip has that Cue; the Inspector then offers to add it.
+
+\`\`\`js
+onUpdate({ cue }) {
+  const grass = cue.progress('grass', 0.35, 7.08); // 0 -> 1 over 0.35 s from the flag
+  if (cue.passed('title', 1)) { /* after the flag */ }
+}
+\`\`\`
+
+\`cue(name, fallback)\` time or null, \`cue.progress(name, duration, fallback)\`, \`cue.since(name, fallback)\`, \`cue.passed(name, fallback)\`, \`cue.has(name)\`, \`cue.current(fallback)\` name of the last Cue passed, \`cue.list\`. Works in canvas and motion scripts.
+
+### Sound: \`audio\`
+
+Values from an analysis of the sound file, so preview and export agree. The target is a track name, a clip name, or an \`entity\` prop; none means everything audible.
+
+\`\`\`js
+onUpdate({ audio, draw }) {
+  const mouth = audio.level('Voiceover'); // 0..1
+  const flash = audio.beat('Music', 0.25); // 1 on a beat, then falls to 0 in 0.25 s
+}
+\`\`\`
+
+\`audio.level / bass / mid / treble(target)\` 0..1, \`audio.beat(target, decay)\`, \`audio.beatCount(target)\`, \`audio.bpm(target)\`, \`audio.isPlaying(target)\`. Files over 30 minutes are not analysed. Canvas scripts only.
 
 ---
 

@@ -1,0 +1,40 @@
+/* Styles owned by src/components/inspector/CuesCard.jsx. */
+
+.cue-icon {
+  color: #f59e0b;
+}
+
+.cue-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cue-name {
+  flex: 1;
+  min-width: 0;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  color: inherit;
+  font-size: 11px;
+  padding: 3px 6px;
+}
+
+.cue-name:focus {
+  outline: none;
+  border-color: #f59e0b;
+}
+
+.cue-hint {
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.cue-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
