@@ -47,7 +47,8 @@ const savedNames = () => {
 let mediaName;
 
 before(async () => {
-  for (const dir of [SHOTS, path.join(TMP, 'app-data'), PROFILE]) rmSync(dir, { recursive: true, force: true });
+  // The project too: other tests leave media files in it.
+  for (const dir of [SHOTS, path.join(TMP, 'app-data'), PROFILE, path.join(TMP, 'projects/small')]) rmSync(dir, { recursive: true, force: true });
   mkdirSync(SHOTS, { recursive: true });
   await launch();
 });
