@@ -219,7 +219,7 @@ export const SETTINGS_TABS = [
     section: 'media',
     scope: 'global',
     subtitle: 'Audio input device for voice recording',
-    keywords: ['microphone', 'mic', 'input', 'device', 'recording', 'level'],
+    keywords: ['microphone', 'mic', 'input', 'device', 'recording', 'level', 'phone', 'qr'],
     Component: AudioTab,
     getProps: (ctx) => ({ onSettingsChanged: ctx.onSettingsChanged }),
   },

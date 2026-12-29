@@ -1347,6 +1347,96 @@ async fn get_app_data_dir(app: tauri::AppHandle) -> Result<String, String> {
     Ok(dir.to_string_lossy().to_string())
 }
 
+/// Where test runs keep what would otherwise go into the owner's data folder.
+fn test_data_dir() -> Option<PathBuf> {
+    std::env::var_os("PETALO_TEST_DATA_DIR").map(PathBuf::from)
+}
+
+/// The folder for things that belong to the person using the app: the settings
+/// backup and the phone microphone's key. Never the real one in a test run.
+fn owner_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    match test_data_dir() {
+        Some(dir) => Ok(dir),
+        None => app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("Failed to get app data dir: {e}")),
+    }
+}
+
+/// Where src/services/backupFolder.js keeps copies of settings and the Library.
+#[tauri::command]
+fn get_backup_dir(app: tauri::AppHandle) -> Result<String, String> {
+    Ok(owner_data_dir(&app)?.join("backup").to_string_lossy().to_string())
+}
+
+// ─── Phone microphone ────────────────────────────────────────────────────────
+
+/// The running phone microphone server, if the phone is the chosen input.
+static PHONE_MIC: tokio::sync::Mutex<Option<petalo_phone_mic::PhoneMic>> =
+    tokio::sync::Mutex::const_new(None);
+
+/// Start (or keep) the server and return the addresses the phone can open.
+/// The page hears about the phone through `phone-mic` events.
+#[tauri::command]
+async fn phone_mic_start(app: tauri::AppHandle) -> Result<Vec<petalo_phone_mic::Link>, String> {
+    let mut running = PHONE_MIC.lock().await;
+    if running.is_none() {
+        let state_dir = owner_data_dir(&app)?;
+        let config = petalo_phone_mic::Config {
+            takes_dir: state_dir.join("phone-takes"),
+            state_dir,
+            // Tests answer this computer only, so they raise no firewall question.
+            loopback_only: test_data_dir().is_some(),
+            port: petalo_phone_mic::DEFAULT_PORT,
+        };
+        let events = app.clone();
+        let sink = std::sync::Arc::new(move |event| {
+            let _ = events.emit("phone-mic", event);
+        });
+        let server = petalo_phone_mic::PhoneMic::start(config, sink)
+            .await
+            .map_err(|e| format!("Could not open the phone microphone: {e}"))?;
+        *running = Some(server);
+    }
+    phone_mic_addresses(&running)
+}
+
+fn phone_mic_addresses(
+    running: &Option<petalo_phone_mic::PhoneMic>,
+) -> Result<Vec<petalo_phone_mic::Link>, String> {
+    match running {
+        Some(server) => server.links().map_err(|e| format!("Could not read the network: {e}")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The current addresses; they change when this computer joins another network.
+#[tauri::command]
+async fn phone_mic_links() -> Result<Vec<petalo_phone_mic::Link>, String> {
+    phone_mic_addresses(&*PHONE_MIC.lock().await)
+}
+
+/// Which take the phone should be recording; `None` stops it.
+#[tauri::command]
+async fn phone_mic_set_recording(take: Option<String>) {
+    if let Some(server) = PHONE_MIC.lock().await.as_ref() {
+        server.set_recording(take);
+    }
+}
+
+#[tauri::command]
+async fn phone_mic_set_can_redo(can_redo: bool) {
+    if let Some(server) = PHONE_MIC.lock().await.as_ref() {
+        server.set_can_redo(can_redo);
+    }
+}
+
+#[tauri::command]
+async fn phone_mic_stop() {
+    PHONE_MIC.lock().await.take();
+}
+
 /// Grant the filesystem plugin access to one user-chosen path (or, for a save
 /// destination that does not exist yet, to its parent folder). Only the exact
 /// folder is added, non-recursively, and only after the OS picker returned it.
@@ -1746,7 +1836,13 @@ pub fn run() {
       allow_user_path,
       set_ui_zoom,
       take_launch_project_dir,
-      read_clipboard_text
+      read_clipboard_text,
+      get_backup_dir,
+      phone_mic_start,
+      phone_mic_links,
+      phone_mic_set_recording,
+      phone_mic_set_can_redo,
+      phone_mic_stop
     ])
     .setup(|app| {
       if cfg!(debug_assertions) {

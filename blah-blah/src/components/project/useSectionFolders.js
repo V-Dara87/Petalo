@@ -2,16 +2,15 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { isTauri, joinPath } from '../../services/tauriFsAdapter';
 
 /**
- * Folder-tree state for the Project panel, shared by all four sections.
+ * Folder-tree state for the Project panel, shared by all its sections.
  *
  * Persists known and scanned folders so empty folders remain in place
  * when items inside them are deleted, instead of vanishing.
  */
 
-export const SECTIONS = ['media', 'prefabs', 'scripts', 'shared'];
+export const SECTIONS = ['media', 'prefabs', 'scripts'];
 
-// On-disk directory per section. The Shared Library lives in browser
-// storage (see services/sharedLibraryStorage.js), so it has no entry.
+// On-disk directory per section.
 const SECTION_DIR = {
   media: 'media',
   prefabs: 'prefabs',
@@ -63,7 +62,7 @@ function saveStoredFolders(storageKey, folders) {
 /**
  * @param {object}  args
  * @param {object}  args.projectFolderHandle  FileSystemDirectoryHandle | null
- * @param {object}  args.itemsBySection       { media, prefabs, scripts, shared } arrays
+ * @param {object}  args.itemsBySection       { media, prefabs, scripts } arrays
  */
 export function useSectionFolders({ projectFolderHandle, itemsBySection }) {
   const projectKey = useMemo(() => {
@@ -142,7 +141,7 @@ export function useSectionFolders({ projectFolderHandle, itemsBySection }) {
   }, [setOpenSubfoldersFor]);
 
   // Folders per section: derived from item `folder` fields + extra/stored folders.
-  // Namespaces stay separate (media / prefabs / scripts / shared).
+  // Namespaces stay separate (media / prefabs / scripts).
   const foldersBySection = useMemo(() => {
     const out = {};
     SECTIONS.forEach((section) => {

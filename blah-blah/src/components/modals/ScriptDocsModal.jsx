@@ -105,7 +105,7 @@ Before writing any script code, review this checklist:
 | **Subtitle Integration** | \`const sub = props.subtitleSource?.getPhraseAt(time); if (sub?.text) draw(sub.text);\` | Manually iterating phrases without respecting phrase \`mode\` (\`SET\` vs \`ADD\`) |
 | **Deterministic time** | \`const x = Math.sin(time * speed) * 100;\` | \`this.x += speed * dt;\` (breaks scrubber, keyframing, and offline export) |
 | **Container styling** | Style child elements absolutely: \`el.style.left = ...\` | \`container.style.width = '100%'\` (breaks editor preview scaling) |
-| **Audio SFX triggering** | \`props.sfx?.playOneShot({ volume: 0.8 });\` | Creating new \`new Audio()\` instances manually |
+| **Sound effects** | \`sounds({ props, cue }) { return [{ at: cue('pop', 1), sound: props.sfx }]; }\` | \`playOneShot()\` (missing from the export), or creating new \`new Audio()\` instances manually |
 | **Animation over time** | \`tween.between(0, 100, time, { at: 0.5, duration: 1 })\` | Calling \`requestAnimationFrame\` inside \`onUpdate\` |
 
 ---
@@ -817,7 +817,24 @@ declare class AssetRef {
 }
 \`\`\`
 
-Use \`playOneShot()\` for sound effects, collisions, and user interactions without interrupting overlapping audio!
+**\`play()\` and \`playOneShot()\` are heard in the preview only, never in the exported video.** For a sound effect that belongs to the video, return it from \`sounds()\`:
+
+\`\`\`js
+export default canvasScript({
+  props: { pop: asset('audio') },
+  draw({ cue }) { /* ... */ },
+  sounds({ props, cue, duration }) {
+    return [
+      { at: cue('appear', 1), sound: props.pop, volume: 0.6, track: 'SFX' },
+      { at: duration - 0.5, sound: props.pop },
+    ];
+  },
+});
+\`\`\`
+
+- \`at\` is in seconds from the start of the clip, like a cue. Also: \`volume\`, \`speed\`, \`offset\`, \`duration\`.
+- \`track\` names the mixer track whose volume, mute, ducking and Inserts apply. Without it, the clip's own track.
+- It returns the list for the whole clip at once and runs without a canvas, so \`this\` holds no state. In a class script write it as a method, \`sounds({ props, cue }) { ... }\`.
 
 ---
 

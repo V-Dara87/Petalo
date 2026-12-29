@@ -29,30 +29,9 @@ import {
   ITEM_KIND_MEDIA,
   ITEM_KIND_PREFAB,
   ITEM_KIND_SCRIPT,
-  ITEM_KIND_SHARED,
 } from '../../utils/dragData';
  
-const SECTION_KEYS = ['media', 'prefabs', 'scripts', 'shared'];
- 
-/**
- * Object handed to the hover/click preview popover. Most items preview
- * straight from their own data; a shared MEDIA item keeps its file under
- * `data` (Blob + a derived playable `url`), so it is reshaped into the same
- * { name, type, url, duration } an ordinary media asset has, which is what
- * MediaPreview reads.
- */
-const previewPayload = (item, itemKind) => {
-  if (itemKind === 'shared' && item.type === 'media') {
-    return {
-      id: item.id,
-      name: item.name,
-      type: item.data?.mediaType,
-      url: item.data?.url,
-      duration: item.data?.duration,
-    };
-  }
-  return item.data || item;
-};
+const SECTION_KEYS = ['media', 'prefabs', 'scripts'];
  
 export const ExplorerContentView = memo(function ExplorerContentView({
   currentLocation,
@@ -87,7 +66,6 @@ export const ExplorerContentView = memo(function ExplorerContentView({
   setPreview,
   onAddMediaToTimeline,
   onAddPrefabToTimeline,
-  onImportSharedItem,
   onSharePrefab,
   onShareScript,
   onShareMedia,
@@ -98,7 +76,7 @@ export const ExplorerContentView = memo(function ExplorerContentView({
   const isGridView = viewMode === 'grid';
   const isRoot = currentLocation.section === null;
  
-  // The "This Project" root lists the four system folders and the project's
+  // The "This Project" root lists the system folders and the project's
   // own folders — creating those is done with the "New Folder" entry, so no
   // custom context menu is offered. We still preventDefault so the WebView's native right-click menu
   // (Reload / Inspect) doesn't appear in its place, and we do NOT stopPropagation
@@ -450,27 +428,6 @@ export const ExplorerContentView = memo(function ExplorerContentView({
               typeLabel = Meta.label;
               metaString = 'jsx';
               sizeString = 'JSX File';
-            } else if (itemKind === 'shared') {
-              const isPrefab = item.type === 'prefab';
-              const isMedia = item.type === 'media';
-              const isSharedVideo = isMedia && item.data?.mediaType === 'video';
-              const iconSize = isGridView ? 28 : 15;
-              iconElement = isPrefab ? (
-                <Package size={iconSize} className="text-violet" />
-              ) : isMedia ? (
-                isSharedVideo
-                  ? <Film size={iconSize} className="text-indigo" />
-                  : <Music size={iconSize} className="text-emerald" />
-              ) : (
-                <FileCode size={iconSize} className="text-emerald" />
-              );
-              typeLabel = isPrefab
-                ? 'Shared Prefab'
-                : isMedia
-                ? (isSharedVideo ? 'Shared Video' : 'Shared Audio')
-                : 'Shared Script';
-              metaString = isPrefab ? 'prefab' : isMedia ? shortDuration(item.data?.duration) : 'jsx';
-              sizeString = isMedia && item.data?.size ? formatFileSize(item.data.size) : 'Shared';
             }
  
             // Drag item kind payload
@@ -479,9 +436,7 @@ export const ExplorerContentView = memo(function ExplorerContentView({
                 ? ITEM_KIND_MEDIA
                 : itemKind === 'prefab'
                 ? ITEM_KIND_PREFAB
-                : itemKind === 'script'
-                ? ITEM_KIND_SCRIPT
-                : ITEM_KIND_SHARED;
+                : ITEM_KIND_SCRIPT;
  
             // ── Grid View Asset Card ──
             if (isGridView) {
@@ -494,8 +449,8 @@ export const ExplorerContentView = memo(function ExplorerContentView({
                   onMouseMove={(e) =>
                     showPreview(
                       e,
-                      itemKind === 'shared' ? item.type : itemKind,
-                      previewPayload(item, itemKind)
+                      itemKind,
+                      item.data || item
                     )
                   }
                   onMouseLeave={() => setPreview(null)}
@@ -505,8 +460,8 @@ export const ExplorerContentView = memo(function ExplorerContentView({
                     onItemClick(e, itemKind, item);
                     showPreview(
                       e,
-                      itemKind === 'shared' ? item.type : itemKind,
-                      previewPayload(item, itemKind)
+                      itemKind,
+                      item.data || item
                     );
                   }}
                   onDoubleClick={() => onItemDoubleClick(itemKind, item)}
@@ -552,30 +507,10 @@ export const ExplorerContentView = memo(function ExplorerContentView({
                         <Plus size={13} />
                       </button>
                     )}
-                    {itemKind === 'shared' && (
-                      <button
-                        className="card-action-btn add-btn"
-                        title={
-                          item.type === 'prefab'
-                            ? 'Add to timeline'
-                            : 'Copy to project'
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (item.type === 'prefab') {
-                            onAddPrefabToTimeline(item.data);
-                          } else {
-                            onImportSharedItem(item);
-                          }
-                        }}
-                      >
-                        <Plus size={13} />
-                      </button>
-                    )}
                     {(itemKind === 'prefab' || itemKind === 'script' || itemKind === 'media') && (
                       <button
                         className="card-action-btn share-btn"
-                        title="Save to Shared Library"
+                        title="Save to Library"
                         onClick={(e) => {
                           e.stopPropagation();
                           if (itemKind === 'prefab') onSharePrefab(item);
@@ -601,8 +536,8 @@ export const ExplorerContentView = memo(function ExplorerContentView({
                 onMouseMove={(e) =>
                   showPreview(
                     e,
-                    itemKind === 'shared' ? item.type : itemKind,
-                    previewPayload(item, itemKind)
+                    itemKind,
+                    item.data || item
                   )
                 }
                 onMouseLeave={() => setPreview(null)}
@@ -612,8 +547,8 @@ export const ExplorerContentView = memo(function ExplorerContentView({
                   onItemClick(e, itemKind, item);
                   showPreview(
                     e,
-                    itemKind === 'shared' ? item.type : itemKind,
-                    previewPayload(item, itemKind)
+                    itemKind,
+                    item.data || item
                   );
                 }}
                 onDoubleClick={() => onItemDoubleClick(itemKind, item)}
@@ -650,26 +585,6 @@ export const ExplorerContentView = memo(function ExplorerContentView({
                       onClick={(e) => {
                         e.stopPropagation();
                         onAddPrefabToTimeline(item);
-                      }}
-                    >
-                      <Plus size={12} />
-                    </button>
-                  )}
-                  {itemKind === 'shared' && (
-                    <button
-                      className="card-action-btn add-btn"
-                      title={
-                        item.type === 'prefab'
-                          ? 'Add to timeline'
-                          : 'Copy to project'
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (item.type === 'prefab') {
-                          onAddPrefabToTimeline(item.data);
-                        } else {
-                          onImportSharedItem(item);
-                        }
                       }}
                     >
                       <Plus size={12} />

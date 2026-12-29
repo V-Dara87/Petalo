@@ -50,6 +50,7 @@ import { getSharedGLTransitionRenderer } from './glTransitions.js';
 import { resolveEffectiveVolume } from '../utils/trackAudio.js';
 import { timeStretchChannels } from '../utils/timeStretch.js';
 import { buildAudioRenderPlan } from './audioRenderPlan.js';
+import { findScriptDef } from './scriptLookup.js';
 import { runFfmpeg } from '../services/ffmpegRunner.js';
 import { isTauri, joinPath, ensureDir, removeFileIfExists, statFile, readFileChunks } from '../services/tauriFsAdapter.js';
 import { exportTempFileName } from '../services/exportFileStream.js';
@@ -693,13 +694,7 @@ export async function drawExportFrame({
     // Script-kind lookup for pivot-base resolution (a canvas-kind script fills
     // the frame, so its pivot normalizes against the frame, not 180px).
     const scriptKindOf = (comp) => {
-      const def = scripts.find(
-        (s) =>
-          s.id === comp.scriptId ||
-          s.name === comp.scriptName ||
-          s.name === `${comp.scriptName}.jsx` ||
-          s.id === `script-${comp.scriptName}`
-      );
+      const def = findScriptDef(scripts, comp);
       return def?.code ? detectScriptKind(def.code) : null;
     };
 
@@ -868,7 +863,8 @@ export async function drawExportFrame({
         // one entity each draw into their own container.
         for (const comp of entity.components) {
           if (!isScriptComponent(comp) || comp.enabled === false) continue;
-          const scriptDef = scripts.find((s) => s.id === comp.scriptId);
+          // The preview's lookup, or a clip it shows could be missing here.
+          const scriptDef = findScriptDef(scripts, comp);
           if (!scriptDef || !scriptDef.code) continue;
           const kind = detectScriptKind(scriptDef.code);
  
@@ -919,6 +915,8 @@ export async function drawExportFrame({
               tracks,
               cues: entity.cues,
               footage: scriptUsesFootage(scriptDef.code) ? captureFootage() : null,
+              // Motion blur asks for the same frame several times.
+              cacheFrames: Boolean(motionBlur?.enabled),
             });
             try {
               await drawCanvasContainerContents(target, container, overlayTransform, drawW, drawH, pivotBase);
@@ -1608,16 +1606,24 @@ function containerHasVisibleNonCanvasContent(container) {
  * straight after the script's onUpdate — captures the frame that was just
  * rendered and gives the later async DOM work a stable bitmap to draw from.
  */
+// One copy per script canvas, reused every frame.
+const snapshots = new WeakMap();
+
 function snapshotCanvas(canvasEl) {
   const w = canvasEl.width;
   const h = canvasEl.height;
   if (!w || !h) return null;
-  let copy;
+  let copy = snapshots.get(canvasEl);
   try {
-    copy = document.createElement('canvas');
-    copy.width = w;
-    copy.height = h;
-    copy.getContext('2d').drawImage(canvasEl, 0, 0);
+    if (!copy) {
+      copy = document.createElement('canvas');
+      snapshots.set(canvasEl, copy);
+    }
+    if (copy.width !== w) copy.width = w;
+    if (copy.height !== h) copy.height = h;
+    const copyCtx = copy.getContext('2d');
+    copyCtx.clearRect(0, 0, w, h);
+    copyCtx.drawImage(canvasEl, 0, 0);
   } catch (err) {
     console.warn('Export: failed to snapshot <canvas>:', err);
     return null;
@@ -1627,12 +1633,27 @@ function snapshotCanvas(canvasEl) {
   // it would taint the export canvas too, and the encoder then fails with a
   // bare "VideoFrames can't be created from tainted sources". Fail here with
   // an error the script author can act on instead.
-  try {
-    copy.getContext('2d').getImageData(0, 0, 1, 1);
-  } catch {
+  if (isTainted(copy)) {
+    snapshots.delete(canvasEl);
     throw new TaintedScriptCanvasError();
   }
   return copy;
+}
+
+/**
+ * Making a VideoFrame throws for a tainted canvas and copies no pixels.
+ * Reading one pixel back says the same, but waits for the GPU (13 ms a frame)
+ * and moves the canvas to slow software drawing.
+ */
+function isTainted(canvas) {
+  try {
+    if (typeof VideoFrame === 'function') new VideoFrame(canvas, { timestamp: 0 }).close();
+    else canvas.getContext('2d').getImageData(0, 0, 1, 1);
+    return false;
+  } catch (err) {
+    if (err?.name === 'SecurityError') return true;
+    throw err;
+  }
 }
 
 export class TaintedScriptCanvasError extends Error {

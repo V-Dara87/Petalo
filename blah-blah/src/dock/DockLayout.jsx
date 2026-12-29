@@ -13,6 +13,7 @@ import {
   ConsoleDockPanel,
   PackageManagerDockPanel,
   SubtitlesDockPanel,
+  LibraryDockPanel,
 } from './panels';
 import { useEditorActions } from './EditorContext';
 import { ScriptEditorDockPanel } from './ScriptEditorDockPanel';
@@ -28,6 +29,7 @@ const LAYOUT_STORAGE_KEY = 'blahblah-dock-layout-v2';
 const LEGACY_STORAGE_KEY = 'blahblah-dock-layout-v1';
 const NOTES_TAB_FLAG_KEY = 'blahblah-notes-tab-added';
 const SUBTITLES_TAB_FLAG_KEY = 'blahblah-subtitles-tab-added';
+const LIBRARY_TAB_FLAG_KEY = 'blahblah-library-tab-added';
 
 // Empty fallback panel so unknown/removed panels from old saved layouts
 // never cause dockview-react to crash with undefined component.
@@ -46,6 +48,7 @@ const DOCK_COMPONENTS = {
   packageManager: PackageManagerDockPanel,
   notes: NotesDockPanel,
   subtitles: SubtitlesDockPanel,
+  library: LibraryDockPanel,
   scriptEditor: ScriptEditorDockPanel,
   // Fallbacks for removed tabs from previous builds
   clips: FallbackPanel,
@@ -58,7 +61,7 @@ function buildDefaultLayout(api) {
     title: 'Preview',
   });
  
-  api.addPanel({
+  const projectPanel = api.addPanel({
     id: 'project',
     component: 'project',
     title: 'Project',
@@ -66,6 +69,15 @@ function buildDefaultLayout(api) {
     initialWidth: 280,
   });
  
+  // The Library's scripts by sample image, next to the project's own files.
+  api.addPanel({
+    id: 'library',
+    component: 'library',
+    title: 'Library',
+    position: { direction: 'within', referencePanel: projectPanel },
+    inactive: true,
+  });
+
   // (Clips tab removed — all project navigation now lives in the Project
   // panel; clips are visible on the timeline itself.)
  
@@ -151,6 +163,9 @@ function buildDefaultLayout(api) {
     title: 'Subtitles',
     position: { direction: 'within', referencePanel: dopesheetPanel },
   });
+
+  // Each added tab came to the front; start on the timeline.
+  timelinePanel.api.setActive();
 }
 
 const DockLeftHeaderActions = memo(function DockLeftHeaderActions({
@@ -325,6 +340,17 @@ export const DockLayout = memo(function DockLayout() {
           position: ref ? { direction: 'within', referencePanel: ref } : undefined,
         });
         localStorage.setItem(SUBTITLES_TAB_FLAG_KEY, '1');
+      }
+      if (!api.getPanel('library') && !localStorage.getItem(LIBRARY_TAB_FLAG_KEY)) {
+        const ref = api.getPanel('project');
+        api.addPanel({
+          id: 'library',
+          component: 'library',
+          title: 'Library',
+          position: ref ? { direction: 'within', referencePanel: ref } : undefined,
+          inactive: true,
+        });
+        localStorage.setItem(LIBRARY_TAB_FLAG_KEY, '1');
       }
     } catch {
       // Ignore storage / dockview failures

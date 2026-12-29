@@ -2,7 +2,7 @@ import { Folder, FolderOpen, ChevronDown, ChevronRight } from 'lucide-react';
 import './folder-section.css';
  
 /**
- * One top-level tree section in the Project panel (Shared Library / prefabs
+ * One top-level tree section in the Project panel (Library / prefabs
  * / media / scripts). All four sections used to carry their own copy of the
  * open/close header, drag&drop-to-folder wiring, subfolder rendering,
  * inline "new folder" row, and root-items list. That logic was identical

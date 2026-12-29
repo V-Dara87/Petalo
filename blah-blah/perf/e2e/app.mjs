@@ -13,9 +13,10 @@
  *      which makes the WebView2 (Chromium) debuggable.
  *   4. Connect playwright-core over CDP and wait for the timeline to appear.
  *
- * Close any running Petalo window first: WebView2 instances that share a user
- * data folder share one browser process, and a second instance would join the
- * first one's (non-debuggable) process.
+ * The test app keeps its web data (localStorage, panel layout, recent
+ * projects) in perf/.tmp/webview-profile, never in the owner's profile: these
+ * runs end by killing the app, which can corrupt the storage it was writing.
+ * Its settings backup and phone microphone files go to perf/.tmp/app-data.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, openSync } from 'node:fs';
@@ -27,6 +28,8 @@ import { PERF_ROOT } from '../lib/stats.mjs';
 const APP_ROOT = path.resolve(PERF_ROOT, '..');
 const TAURI_DIR = path.join(APP_ROOT, 'src-tauri');
 const APP_EXE = path.join(TAURI_DIR, 'target', 'debug', process.platform === 'win32' ? 'app.exe' : 'app');
+const WEBVIEW_PROFILE = path.join(PERF_ROOT, '.tmp', 'webview-profile');
+const DATA_DIR = path.join(PERF_ROOT, '.tmp', 'app-data');
 const DEV_URL = 'http://localhost:5173';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -154,7 +157,7 @@ export async function launchApp({ preset = 'medium', port = 9333, build = false,
   const app = spawn(APP_EXE, [project.projectFile], {
     cwd: TAURI_DIR,
     stdio: ['ignore', appLog, appLog],
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: WEBVIEW_PROFILE, PETALO_TEST_DATA_DIR: DATA_DIR, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
   });
 
   let browser = null;

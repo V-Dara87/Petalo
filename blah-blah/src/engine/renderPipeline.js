@@ -77,6 +77,7 @@ import {
 } from './ecs.js';
 import { project3DLayer, findActiveCamera, buildLayerMatrix } from './camera3d.js';
 import { getLayerBox, getPivotBase } from './layerBox.js';
+import { findScriptDef } from './scriptLookup.js';
  
 const IDENTITY = { x: 0, y: 0, z: 0, rotation: 0, rotationX: 0, rotationY: 0, scaleX: 1, scaleY: 1, scaleZ: 1, opacity: 1, is3D: false };
  
@@ -164,7 +165,7 @@ function resolveEntityLocal({ entity, scripts, time, fps, allEntities = [], allA
   );
  
   for (const scriptComp of scriptComps) {
-    const scriptDef = scripts.find((s) => s.id === scriptComp.scriptId);
+    const scriptDef = findScriptDef(scripts, scriptComp);
     if (!scriptDef || !scriptDef.code) continue;
     if (detectScriptKind(scriptDef.code) !== 'motion') continue;
     // Per-script opt-out: ignoreParentSpeed keeps this script pinned to
@@ -451,13 +452,7 @@ export function computeActiveEntitiesAtTime({
   // frame for canvas scripts, else 180px), so the same pivot value swings a
   // layer by the same amount in 2D and in 3D.
   const scriptKindOf = (comp) => {
-    const def = scripts.find(
-      (s) =>
-        s.id === comp.scriptId ||
-        s.name === comp.scriptName ||
-        s.name === `${comp.scriptName}.jsx` ||
-        s.id === `script-${comp.scriptName}`
-    );
+    const def = findScriptDef(scripts, comp);
     return def?.code ? detectScriptKind(def.code) : null;
   };
   const layerBoxOf = (entity) =>

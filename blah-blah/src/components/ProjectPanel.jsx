@@ -58,16 +58,11 @@ export const ProjectPanel = memo(function ProjectPanel({
   prefabs = [],
   scripts = [],
   projectFolderHandle,
-  sharedItems = [],
-  onRemoveSharedItem,
-  onMoveSharedItem,
+  sharedItems = [], // only to tell whether the Library has a newer version of a script
   onSharePrefab,
   onShareScript,
   onShareMedia,
-  onImportSharedItem,
   onUpdateScriptFromLibrary,
-  onExportSharedLibrary,
-  onImportSharedLibrary,
   onAddMediaAsset,
   onRemoveMediaAsset,
   onMoveMediaAsset,
@@ -91,15 +86,12 @@ export const ProjectPanel = memo(function ProjectPanel({
       mediaAssets,
       prefabs,
       scripts,
-      sharedItems,
       onRemoveMediaAsset,
       onRemovePrefab,
       onRemoveScript,
-      onRemoveSharedItem,
       onMoveMediaAsset,
       onMovePrefab,
       onMoveScript,
-      onMoveSharedItem,
       onRenameMediaAsset,
       onRenamePrefab,
       onRenameScript,
@@ -108,15 +100,12 @@ export const ProjectPanel = memo(function ProjectPanel({
       mediaAssets,
       prefabs,
       scripts,
-      sharedItems,
       onRemoveMediaAsset,
       onRemovePrefab,
       onRemoveScript,
-      onRemoveSharedItem,
       onMoveMediaAsset,
       onMovePrefab,
       onMoveScript,
-      onMoveSharedItem,
       onRenameMediaAsset,
       onRenamePrefab,
       onRenameScript,
@@ -132,7 +121,6 @@ export const ProjectPanel = memo(function ProjectPanel({
     media: true,
     prefabs: true,
     scripts: true,
-    shared: true,
   });
  
   const toggleSectionOpen = useCallback((sec) => {
@@ -158,7 +146,6 @@ export const ProjectPanel = memo(function ProjectPanel({
       media: KIND_REGISTRY.media.getAllItems(registryCtx),
       prefabs: KIND_REGISTRY.prefab.getAllItems(registryCtx),
       scripts: KIND_REGISTRY.script.getAllItems(registryCtx),
-      shared: KIND_REGISTRY.shared.getAllItems(registryCtx),
     }),
     [registryCtx]
   );
@@ -186,7 +173,6 @@ export const ProjectPanel = memo(function ProjectPanel({
     mediaAssets,
     prefabs,
     scripts,
-    sharedItems,
     renaming,
     deleteItem,
     closeCtxMenu: () => setCtxMenu(null),
@@ -217,7 +203,6 @@ export const ProjectPanel = memo(function ProjectPanel({
     setScriptKindFilter,
     sortList,
     handleSortByColumn,
-    filteredShared,
     filteredPrefabs,
     filteredMedia,
     filteredScripts,
@@ -228,7 +213,6 @@ export const ProjectPanel = memo(function ProjectPanel({
     mediaAssets,
     prefabs,
     scripts,
-    sharedItems,
     currentLocation,
     foldersBySection,
   });
@@ -250,16 +234,6 @@ export const ProjectPanel = memo(function ProjectPanel({
       } else {
         onAddPrefabToTimeline(item);
       }
-    } else if (kind === 'shared') {
-      if (item.type === 'prefab') {
-        if (onEnterPrefabMode && item.data?.id) {
-          onEnterPrefabMode(item.data.id);
-        } else {
-          onAddPrefabToTimeline(item.data);
-        }
-      } else {
-        onImportSharedItem(item);
-      }
     }
   };
  
@@ -267,10 +241,8 @@ export const ProjectPanel = memo(function ProjectPanel({
     navigateTo({ section, folder: folderName });
   };
  
-  // Copy one project item into the app-wide Shared Library. Single entry
-  // point for every path that shares (toolbar, context menu, drag & drop),
-  // so adding a new shareable kind only touches this switch. Resolves the
-  // stored shared item (or undefined) so callers can file it into a folder.
+  // Copy one project item into the app-wide Library (the Library tab). Single
+  // entry point for the toolbar and the context menu.
   const shareToLibrary = useCallback((kind, item) => {
     if (kind === 'prefab') return onSharePrefab?.(item);
     if (kind === 'script') return onShareScript?.(item);
@@ -325,7 +297,6 @@ export const ProjectPanel = memo(function ProjectPanel({
     scripts,
     onCreateScript,
     onOpenScriptEditor,
-    onShareToLibrary: shareToLibrary,
   });
  
   // ── Context Menu (hook) ──────────────────────────────────────────────────
@@ -401,7 +372,7 @@ export const ProjectPanel = memo(function ProjectPanel({
   // Selected entry summaries for command bar & status bar
   const selectedEntries = resolveSelectionEntries();
   const canRenameSelected =
-    selectedEntries.length === 1 && selectedEntries[0].kind !== 'shared';
+    selectedEntries.length === 1;
   const canDeleteSelected = selectedEntries.length > 0;
   const canShareSelected =
     selectedEntries.length > 0 &&
@@ -416,7 +387,7 @@ export const ProjectPanel = memo(function ProjectPanel({
     subfolderNamesInView.length;
  
   // "Open in File Explorer" is only meaningful on the desktop build, with a real
-  // project path, and for something that exists on disk (never the Shared Library).
+  // project path, and for something that exists on disk.
   const canOpenInExplorer =
     Boolean(ctxMenu) && isTauri() && Boolean(resolveDiskTarget(ctxMenu.target));
   const openInExplorerItem = canOpenInExplorer ? (
@@ -581,7 +552,6 @@ export const ProjectPanel = memo(function ProjectPanel({
           setPreview={setPreview}
           onAddMediaToTimeline={onAddMediaToTimeline}
           onAddPrefabToTimeline={onAddPrefabToTimeline}
-          onImportSharedItem={onImportSharedItem}
           onSharePrefab={onSharePrefab}
           onShareScript={onShareScript}
           onShareMedia={onShareMedia}
@@ -655,28 +625,6 @@ export const ProjectPanel = memo(function ProjectPanel({
               >
                 <Layers size={13} className="text-cyan" /> New Empty Clip
               </button>
-              {(currentLocation.section === 'shared' || !currentLocation.section) && (
-                <>
-                  <button
-                    className="ctx-menu-item"
-                    onClick={() => {
-                      setCtxMenu(null);
-                      onExportSharedLibrary?.();
-                    }}
-                  >
-                    <Download size={13} /> Export Shared Library…
-                  </button>
-                  <button
-                    className="ctx-menu-item"
-                    onClick={() => {
-                      setCtxMenu(null);
-                      onImportSharedLibrary?.();
-                    }}
-                  >
-                    <Upload size={13} /> Import Shared Library…
-                  </button>
-                </>
-              )}
               {openInExplorerItem}
             </>
           )}
@@ -728,7 +676,7 @@ export const ProjectPanel = memo(function ProjectPanel({
                     className="ctx-menu-item"
                     onClick={() => handleContextAction('share')}
                   >
-                    <Share2 size={13} /> Save to Shared Library
+                    <Share2 size={13} /> Save to Library
                   </button>
                 )}
               {openInExplorerItem}
@@ -768,14 +716,12 @@ export const ProjectPanel = memo(function ProjectPanel({
                     <Package size={13} /> Open
                   </button>
                 )}
-                {ctxMenu.target.kind !== 'shared' && (
-                  <button
-                    className="ctx-menu-item"
-                    onClick={() => handleContextAction('rename')}
-                  >
-                    <Pencil size={13} /> Rename
-                  </button>
-                )}
+                <button
+                  className="ctx-menu-item"
+                  onClick={() => handleContextAction('rename')}
+                >
+                  <Pencil size={13} /> Rename
+                </button>
                 {ctxMenu.target.kind === 'media' && onReplaceMediaAsset && (
                   <button
                     className="ctx-menu-item"
@@ -791,7 +737,7 @@ export const ProjectPanel = memo(function ProjectPanel({
                     className="ctx-menu-item"
                     onClick={() => handleContextAction('share')}
                   >
-                    <Share2 size={13} /> Save to Shared Library
+                    <Share2 size={13} /> Save to Library
                   </button>
                 )}
                 {ctxMenu.target.kind === 'script' &&
@@ -808,8 +754,8 @@ export const ProjectPanel = memo(function ProjectPanel({
                       >
                         <Download size={13} />{' '}
                         {status === 'conflict'
-                          ? 'Update from Shared Library (replaces your edits)'
-                          : 'Update from Shared Library'}
+                          ? 'Update from Library (replaces your edits)'
+                          : 'Update from Library'}
                       </button>
                     );
                   })()}

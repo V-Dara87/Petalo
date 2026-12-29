@@ -62,6 +62,9 @@ you change anything.
 6. Timing inside a script: read a cue (\`cue.progress('grass', 0.35, 7)\`), never a
    time written in the code. The owner drags the cue's flag on the timeline;
    you set it with \`blahblah cue set --id <clip> --name grass --at <sec>\`.
+   Sound effects that belong to a script: return them from \`sounds({ props, cue })\`
+   as \`[{ at, sound: props.pop, volume, track: 'SFX' }]\`. \`playOneShot()\` is
+   preview-only and is missing from the export.
 7. In canvas scripts: \`draw.image(props.picture)\` for images, \`draw.footage()\` and
    \`draw.shader(glsl)\` for effects on the picture below, \`audio.level('Track')\` and
    \`audio.beat('Track')\` to react to sound.

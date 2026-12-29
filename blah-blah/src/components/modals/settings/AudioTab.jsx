@@ -3,6 +3,9 @@ import { Mic, AlertCircle, AlertTriangle, RefreshCw } from 'lucide-react';
 import { loadAudioSettings, saveAudioSettings, listAudioInputDevices } from '../../../services/audioSettings';
 import { useAudioRecorder } from '../../../hooks/useAudioRecorder';
 import { useRecordingLevel } from '../../../hooks/recordingLevel';
+import { PHONE_INPUT_ID } from '../../../services/phoneMic';
+import { isTauri } from '../../../services/tauriFsAdapter';
+import { PhoneMicSetup } from './PhoneMicSetup';
 import { VstSettingsSection } from './VstSettingsSection';
 
 /**
@@ -43,9 +46,11 @@ function describeMicError(err) {
  *  - blocked/failed  a specific message + a Retry button
  *  - saved mic gone  the remembered device is not plugged in; one click falls
  *                    back to System Default
+ *  - phone           the phone records instead (PhoneMicSetup shows how to connect)
  */
 export function AudioTab({ onSettingsChanged }) {
-  const [inputDeviceId, setInputDeviceId] = useState('default');
+  const [inputDeviceId, setInputDeviceId] = useState(() => loadAudioSettings().inputDeviceId);
+  const isPhone = inputDeviceId === PHONE_INPUT_ID;
   const [devices, setDevices] = useState([]);
   const [devicesLoaded, setDevicesLoaded] = useState(false);
   const [devicesLoading, setDevicesLoading] = useState(false);
@@ -82,9 +87,8 @@ export function AudioTab({ onSettingsChanged }) {
     }
   }, []);
 
-  // Load persisted settings + device list when the tab opens.
+  // Load the device list when the tab opens.
   useEffect(() => {
-    setInputDeviceId(loadAudioSettings().inputDeviceId);
     loadDevices();
   }, [loadDevices]);
 
@@ -92,6 +96,7 @@ export function AudioTab({ onSettingsChanged }) {
   // while the Audio tab is visible, so switching to another tab doesn't keep
   // the mic hot in the background.
   useEffect(() => {
+    if (isPhone) return undefined; // its level comes from the phone
     startMonitoring();
     return () => stopMonitoring();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -117,16 +122,18 @@ export function AudioTab({ onSettingsChanged }) {
   const savedDeviceMissing =
     devicesLoaded &&
     inputDeviceId !== 'default' &&
+    !isPhone &&
     !devices.some((d) => d.deviceId === inputDeviceId);
 
   // The raw meter error is just a side effect of the missing device, so the
   // dedicated warning replaces it instead of stacking two alerts.
-  const problem = savedDeviceMissing ? null : (devicesError || error);
+  const problem = savedDeviceMissing || isPhone ? null : (devicesError || error);
 
   const levelPercent = Math.round(level * 100);
 
   let statusHint;
   if (problem || savedDeviceMissing) statusHint = 'Level meter paused.';
+  else if (isPhone) statusHint = 'The level comes from the phone while it is connected.';
   else if (isMonitoring) statusHint = 'Listening — speak to check your levels.';
   else statusHint = 'Requesting microphone access...';
 
@@ -170,6 +177,7 @@ export function AudioTab({ onSettingsChanged }) {
             onChange={handleDeviceChange}
           >
             <option value="default">System Default</option>
+            {isTauri() && <option value={PHONE_INPUT_ID}>Phone (connect with a QR code)</option>}
             {savedDeviceMissing && <option value={inputDeviceId}>Saved microphone (not connected)</option>}
             {devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
@@ -187,6 +195,8 @@ export function AudioTab({ onSettingsChanged }) {
           </button>
         </div>
       </div>
+
+      {isPhone && <PhoneMicSetup />}
 
       <div className="form-field-group">
         <label className="form-label">Mic Level</label>

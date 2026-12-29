@@ -1,5 +1,6 @@
 import { confirmDialog } from '../utils/confirmDialog';
 import { useCallback } from 'react';
+import { probeImageSize } from '../services/mediaImport';
 import { isTauri } from '../services/tauriFsAdapter';
 import {
   getStorageBackend,
@@ -7,6 +8,7 @@ import {
   parseLibrary,
   serializeLibrary,
   totalMediaBytes,
+  savedMediaKind,
 } from '../services/sharedLibraryStorage';
 import {
   baseName,
@@ -33,7 +35,7 @@ import {
  *     replacement keeps the old item's id and folder. Media with the same name
  *     AND size is skipped. Importing a script/prefab the project already has
  *     does not create a second copy (two scripts with one name would write the
- *     same file on disk) — the existing script is opened instead.
+ *     same file on disk) — the project's own is used.
  *   - Dependencies: sharing a script also copies the sibling scripts it
  *     imports ("./Helper", found in the project) into the library item.
  *     Importing creates the ones the project is missing and never overwrites
@@ -41,7 +43,7 @@ import {
  *   - Origin / update: a script imported from (or shared to) the library
  *     remembers `origin = { sharedName, hash }`, the library content it
  *     matched. That lets the app tell "library changed" from "my copy
- *     changed" (see getScriptSyncStatus) and offer "Update from Shared Library".
+ *     changed" (see getScriptSyncStatus) and offer "Update from Library".
  *   - Backup: export the whole library to one JSON file / import it back
  *     (already-present items are skipped, never overwritten).
  *   - Honest storage: when a share could not actually be persisted (media with
@@ -58,12 +60,12 @@ function warnIfNotPersisted(type) {
   const backend = getStorageBackend();
   if (backend === 'memory') {
     window.alert(
-      'The Shared Library could not save to this browser\'s storage, so this item will be gone after a reload.\n' +
-        'Use "Export Shared Library…" to keep a copy.'
+      'The Library could not save to this browser\'s storage, so this item will be gone after a reload.\n' +
+        'Use "Export Library…" to keep a copy.'
     );
   } else if (backend === 'localstorage' && type === 'media') {
     window.alert(
-      'This browser has no IndexedDB, so media cannot be stored in the Shared Library. ' +
+      'This browser has no IndexedDB, so media cannot be stored in the Library. ' +
         'It will be gone after a reload.'
     );
   }
@@ -74,9 +76,9 @@ async function saveTextFile(fileName, text) {
   if (isTauri()) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const path = await save({
-      title: 'Export Shared Library',
+      title: 'Export Library',
       defaultPath: fileName,
-      filters: [{ name: 'Shared Library backup', extensions: ['json'] }],
+      filters: [{ name: 'Library backup', extensions: ['json'] }],
     });
     if (!path) return false;
     // The static fs capability covers only app-owned folders; grant the folder
@@ -114,10 +116,10 @@ export function useSharedLibraryActions({
   prefabs = [], // optional — gives the "already in project" check for prefabs
   setPrefabs,
   handleCreateScript,
-  handleSaveScript, // optional — needed for "Update from Shared Library"
+  handleSaveScript, // optional — needed for "Update from Library"
   handleSetScriptOrigin, // optional — remembers where a script came from
-  onOpenScriptEditor,
   onAddMediaAsset,
+  mediaAssets = [],
 }) {
   /**
    * Create the dependency scripts a library item brought along, skipping any
@@ -149,7 +151,7 @@ export function useSharedLibraryActions({
     if (kept.length === 0) return;
     window.alert(
       `Kept this project's own version of: ${kept.join(', ')}.\n` +
-        'Their code differs from the Shared Library copy.'
+        'Their code differs from the Library copy.'
     );
   };
 
@@ -169,7 +171,7 @@ export function useSharedLibraryActions({
 
       if (type === 'media') {
         if (existing) {
-          window.alert(`"${item.name}" is already in the Shared Library.`);
+          window.alert(`"${item.name}" is already in the Library.`);
           return existing;
         }
         const added = await store(item);
@@ -211,11 +213,11 @@ export function useSharedLibraryActions({
         const sameDeps =
           type !== 'script' || JSON.stringify(existing.data?.deps || []) === JSON.stringify(deps);
         if (existing.hash === hash && sameDeps) {
-          window.alert(`"${item.name}" is already up to date in the Shared Library.`);
+          window.alert(`"${item.name}" is already up to date in the Library.`);
           return remember(existing);
         }
         const ok = await confirmDialog(
-          `A ${type} named "${item.name}" is already in the Shared Library.\n\n` +
+          `A ${type} named "${item.name}" is already in the Library.\n\n` +
             'Replace it with this version?',
           { okLabel: 'Replace', cancelLabel: 'Keep the old one' }
         );
@@ -251,23 +253,25 @@ export function useSharedLibraryActions({
     [sharedLibrary]
   );
 
-  const handleImportSharedItem = useCallback(async (sharedItem) => {
-    if (!sharedItem) return;
-    const data = sharedItem.data || {};
-
-    if (sharedItem.type === 'script') {
+  /**
+   * Make sure a saved SCRIPT exists in THIS project and resolve the project's
+   * script object. Never opens the editor and never alerts about duplicates,
+   * so it can back a drag-and-drop straight onto the timeline: a
+   * ScriptComponent can only run a script that lives in the project.
+   * A project script with the same name is reused (never a second copy).
+   */
+  const ensureSharedScriptInProject = useCallback(
+    async (sharedItem) => {
+      if (!sharedItem || sharedItem.type !== 'script') return null;
+      const data = sharedItem.data || {};
       const name = data.name || sharedItem.name || 'ImportedScript.jsx';
       const existing = (scripts || []).find((s) => baseName(s.name) === baseName(name));
-      if (existing) {
-        window.alert(`This project already has a script named "${existing.name}". Opening it instead.`);
-        onOpenScriptEditor?.(existing);
-        return;
-      }
+      if (existing) return existing;
       const kept = await installDeps(data.deps, name);
       const newScript = {
         id: uid('script'),
         name,
-        description: data.description || 'Imported from Shared Library',
+        description: data.description || 'From the Library',
         code: data.code || '',
         origin: {
           sharedName: baseName(sharedItem.name || name),
@@ -275,70 +279,95 @@ export function useSharedLibraryActions({
         },
       };
       await handleCreateScript(newScript);
-      onOpenScriptEditor?.(newScript);
       warnKept(kept);
-    } else if (sharedItem.type === 'media') {
-      const blob = data.blob;
-      if (!(blob instanceof Blob)) return;
-      const mediaType = data.mediaType === 'video' ? 'video' : 'audio';
+      return newScript;
+    },
+    [scripts, installDeps, handleCreateScript]
+  );
+
+  /** Same for a media file: its bytes are copied into the project's media/ folder. */
+  const ensureSharedMediaInProject = useCallback(
+    async (sharedItem) => {
+      const data = sharedItem?.data || {};
+      if (!(data.blob instanceof Blob)) return null;
+      const existing = mediaAssets.find((a) => a.name === sharedItem.name && a.size === data.blob.size);
+      if (existing) return existing;
+      const type = savedMediaKind(data);
       // Rebuild a File so the normal import path (saveMediaFileToFolder in
       // useMediaAssets) copies it into the project's media/ folder.
-      const file = new File([blob], sharedItem.name || 'Media', {
-        type: blob.type || data.mimeType || '',
-      });
-      await onAddMediaAsset?.(
-        {
-          id: uid('asset'),
-          name: file.name,
-          type: mediaType,
-          url: URL.createObjectURL(file),
-          duration: data.duration,
-          size: file.size,
-          createdAt: Date.now(),
-        },
-        file
-      );
-    } else if (sharedItem.type === 'prefab') {
-      if (!data || typeof data !== 'object' || !data.name) return;
-      if ((prefabs || []).some((p) => baseName(p.name) === baseName(data.name))) {
-        window.alert(`This project already has a prefab named "${data.name}".`);
-        return;
-      }
-      if (Array.isArray(data.embeddedScripts)) {
-        for (const scr of data.embeddedScripts) {
-          const exists = (scripts || []).some(
-            (s) => baseName(s.name) === baseName(scr.name) || s.id === scr.id
-          );
-          if (!exists) {
-            await handleCreateScript({
-              id: scr.id || uid('script'),
-              name: scr.name,
-              description: scr.description || `Imported with ${data.name}`,
-              code: scr.code || '',
-            });
-          }
+      const file = new File([data.blob], sharedItem.name || 'Media', { type: data.blob.type || data.mimeType || '' });
+      const url = URL.createObjectURL(file);
+      const asset = {
+        id: uid('asset'),
+        name: file.name,
+        type,
+        url,
+        ...(type === 'image' ? (data.width ? { width: data.width, height: data.height } : await probeImageSize(url)) : null),
+        duration: data.duration,
+        size: file.size,
+        createdAt: Date.now(),
+      };
+      // The url it ends up with: the copy on disk, not this session's blob.
+      return { ...asset, url: await onAddMediaAsset(asset, file) };
+    },
+    [mediaAssets, onAddMediaAsset]
+  );
+
+  /** Same for a prefab, with the scripts it carries. */
+  const ensureSharedPrefabInProject = useCallback(
+    async (sharedItem) => {
+      const data = sharedItem?.data;
+      if (!data?.name) return null;
+      const existing = (prefabs || []).find((p) => baseName(p.name) === baseName(data.name));
+      if (existing) return existing;
+      for (const scr of data.embeddedScripts || []) {
+        const exists = (scripts || []).some((s) => baseName(s.name) === baseName(scr.name) || s.id === scr.id);
+        if (!exists) {
+          await handleCreateScript({
+            id: scr.id || uid('script'),
+            name: scr.name,
+            description: scr.description || `Imported with ${data.name}`,
+            code: scr.code || '',
+          });
         }
       }
-      setPrefabs((prev) => [
-        ...prev,
-        { ...JSON.parse(JSON.stringify(data)), id: uid('prefab') },
-      ]);
-    }
-  }, [installDeps, handleCreateScript, setPrefabs, scripts, prefabs, onOpenScriptEditor, onAddMediaAsset]);
+      const prefab = { ...JSON.parse(JSON.stringify(data)), id: uid('prefab') };
+      setPrefabs((prev) => [...prev, prefab]);
+      return prefab;
+    },
+    [prefabs, scripts, handleCreateScript, setPrefabs]
+  );
 
-  /** Replace a project script's code with the Shared Library version. */
+  /**
+   * Copy a saved item of any kind into this project (reusing what is already
+   * there). Resolves { itemType, item } for placing it on the timeline, or null.
+   */
+  const ensureSharedItemInProject = useCallback(
+    async (sharedItem) => {
+      const ensure = {
+        script: ensureSharedScriptInProject,
+        media: ensureSharedMediaInProject,
+        prefab: ensureSharedPrefabInProject,
+      }[sharedItem?.type];
+      const item = await ensure?.(sharedItem);
+      return item ? { itemType: sharedItem.type, item } : null;
+    },
+    [ensureSharedScriptInProject, ensureSharedMediaInProject, ensureSharedPrefabInProject]
+  );
+
+  /** Replace a project script's code with the Library version. */
   const handleUpdateScriptFromLibrary = useCallback(
     async (script) => {
       if (!script || !handleSaveScript) return;
       const { status, lib } = getScriptSyncStatus(script, sharedLibrary.items);
       if (!lib) {
-        window.alert('No Shared Library original was found for this script.');
+        window.alert('No Library original was found for this script.');
         return;
       }
       if (
         status === 'conflict' &&
         !(await confirmDialog(
-          `"${script.name}" was edited in this project AND changed in the Shared Library.\n\n` +
+          `"${script.name}" was edited in this project AND changed in the Library.\n\n` +
             'Updating replaces your edits here with the library version.\n\nContinue?',
           { okLabel: 'Replace my edits', danger: true }
         ))
@@ -357,44 +386,11 @@ export function useSharedLibraryActions({
     [sharedLibrary, installDeps, handleSaveScript, handleSetScriptOrigin]
   );
 
-  /**
-   * Make sure a Shared Library SCRIPT exists in THIS project and resolve the
-   * project's script object. Unlike handleImportSharedItem it never opens the
-   * editor and never alerts about duplicates, so it can back a drag-and-drop
-   * of a shared script straight onto the timeline: a ScriptComponent can only
-   * run a script that lives in the project, so the drop imports it first.
-   * A project script with the same name is reused (never a second copy).
-   */
-  const ensureSharedScriptInProject = useCallback(
-    async (sharedItem) => {
-      if (!sharedItem || sharedItem.type !== 'script') return null;
-      const data = sharedItem.data || {};
-      const name = data.name || sharedItem.name || 'ImportedScript.jsx';
-      const existing = (scripts || []).find((s) => baseName(s.name) === baseName(name));
-      if (existing) return existing;
-      const kept = await installDeps(data.deps, name);
-      const newScript = {
-        id: uid('script'),
-        name,
-        description: data.description || 'Imported from Shared Library',
-        code: data.code || '',
-        origin: {
-          sharedName: baseName(sharedItem.name || name),
-          hash: sharedItem.hash || hashText(data.code || ''),
-        },
-      };
-      await handleCreateScript(newScript);
-      warnKept(kept);
-      return newScript;
-    },
-    [scripts, installDeps, handleCreateScript]
-  );
-
   /** Whole library -> one .json file. */
   const handleExportSharedLibrary = useCallback(async () => {
     const items = sharedLibrary.items || [];
     if (items.length === 0) {
-      window.alert('The Shared Library is empty.');
+      window.alert('The Library is empty.');
       return;
     }
     let includeMedia = true;
@@ -412,7 +408,7 @@ export function useSharedLibraryActions({
       const day = new Date().toISOString().slice(0, 10);
       await saveTextFile(`blahblah-shared-library-${day}.json`, text);
     } catch (err) {
-      window.alert(`Could not export the Shared Library: ${err?.message || err}`);
+      window.alert(`Could not export the Library: ${err?.message || err}`);
     }
   }, [sharedLibrary]);
 
@@ -442,8 +438,7 @@ export function useSharedLibraryActions({
     handleShareMedia,
     handleRemoveSharedItem,
     handleMoveSharedItem,
-    handleImportSharedItem,
-    ensureSharedScriptInProject,
+    ensureSharedItemInProject,
     handleUpdateScriptFromLibrary,
     handleExportSharedLibrary,
     handleImportSharedLibrary,

@@ -355,7 +355,7 @@ async function generateOne(asset) {
     tempDirPath: peakTempDirPath(projectDirHandle),
     onProgress: ({ ratio }) => setStatus(asset.id, 'generating', ratio),
   });
-  if (result?.status === 'unsupported') return;
+  if (result?.status === 'unsupported' || result?.status === 'silent') return;
   await savePeaks(asset, result.bytes);
 }
 

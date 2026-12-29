@@ -11,7 +11,7 @@
  * (utils/timelineScene.js).
  */
 import { useRef, useState, useMemo, useCallback, useEffect, useLayoutEffect, memo } from 'react';
-import { Plus, ZoomIn, ZoomOut, ArrowLeftToLine, ArrowRightToLine, X, Sparkles, ChevronDown } from 'lucide-react';
+import { Plus, ZoomIn, ZoomOut, ArrowLeftToLine, ArrowRightToLine, X, Sparkles, ChevronDown, Mic } from 'lucide-react';
 import { TimeRuler } from './TimeRuler';
 import { formatTimecode } from '../../utils/timeFormat';
 import { TrackHeader } from './TrackHeader';
@@ -94,6 +94,7 @@ export const Timeline = memo(function Timeline({
   tracks,
   clips,
   mediaAssets = EMPTY_ARRAY,
+  soundMarks = null, // Map(clip id -> times its scripts make a sound)
   totalDuration,
   pixelsPerSecond,
   snappingEnabled,
@@ -121,6 +122,7 @@ export const Timeline = memo(function Timeline({
   onAddTransitionClip,
   onDropItemOnTrack,
   onToggleRecordTrack,
+  onRedoTake = null, // null when there is no take to redo
   onZoomIn,
   onZoomOut,
   onSetPixelsPerSecond,
@@ -1185,6 +1187,17 @@ export const Timeline = memo(function Timeline({
             </div>
           )}
 
+          {onRedoTake && (
+            <button
+              type="button"
+              className="add-clip-action-btn"
+              onClick={onRedoTake}
+              title="Remove the last recording from the timeline and record it again from its start"
+            >
+              <Mic size={12} />
+              <span>Redo Take</span>
+            </button>
+          )}
           <button 
             className="add-clip-action-btn" 
             onClick={() => onAddEmptyClip && onAddEmptyClip(tracks[0]?.id || 'track-1', playbackStore.getCurrentTime())}
@@ -1341,6 +1354,7 @@ export const Timeline = memo(function Timeline({
               recordingStartTime={recordingStartTime}
               recordingLevel={recordingLevel}
               silenceCuts={canvasSilenceCuts}
+              soundMarks={soundMarks}
               scrollRef={lanesScrollRef}
               onSelectClip={onSelectClip}
               onToggleSelect={onToggleSelect}

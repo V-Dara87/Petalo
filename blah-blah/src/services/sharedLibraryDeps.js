@@ -1,5 +1,5 @@
 /**
- * Pure helpers for the Shared Library (no React, no storage, no DOM) so they
+ * Pure helpers for the Library (no React, no storage, no DOM) so they
  * can be unit-tested with plain `node`.
  *
  *   - baseName / hashText         name + content identity
@@ -75,7 +75,7 @@ export function collectDeps(script, scripts) {
 }
 
 /**
- * How a project script compares with its Shared Library original.
+ * How a project script compares with its Library original.
  * `script.origin = { sharedName, hash }` is the library content it was last
  * imported from / shared as (the baseline).
  *

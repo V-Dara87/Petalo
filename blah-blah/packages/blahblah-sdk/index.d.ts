@@ -600,6 +600,8 @@ export class MotionScript {
   onSeek?(args: MotionScriptSeekArgs): void;
   /** Called when the script's host element is removed from the DOM. */
   onUnmount?(args: MotionScriptUnmountArgs): void;
+  /** The clip's sound effects, as a list for the whole clip (preview and export). */
+  sounds?(args: ScriptSoundsArgs): ScriptSound[];
   /**
    * Optional hook called during preview to generate interactive handles (gizmos).
    * Allows visual dragging of script parameters, graph nodes, or sub-objects.
@@ -742,6 +744,37 @@ export type PropValues<P> = {
   [K in keyof P]: P[K] extends PropDef<infer T> ? T : P[K] extends number | boolean | string ? P[K] : any;
 };
 
+/** One sound effect returned by a script's `sounds()`. */
+export interface ScriptSound {
+  /** Seconds from the start of the clip (the same scale as a Cue). */
+  at: number;
+  /** An `asset('audio')` prop (or an audio clip's EntityRef). An empty slot is silent. */
+  sound: AssetRef | EntityRef | null | undefined;
+  /** 1 = the file's own level. Default 1. */
+  volume?: number;
+  /** Playback speed; the pitch stays the same. Default 1. */
+  speed?: number;
+  /** Seconds to skip at the start of the file. Default 0. */
+  offset?: number;
+  /** Seconds to play. Default: to the end of the file. */
+  duration?: number;
+  /** Name of the track whose fader applies, e.g. `'SFX'`. Default: the clip's own track. */
+  track?: string;
+}
+
+/** What `sounds()` receives. It runs without a canvas and without `this` state. */
+export interface ScriptSoundsArgs<P = Record<string, any>> {
+  props: P;
+  /** The clip's Cues: `cue('grass', 1)` is the flag's time, or 1 without the flag. */
+  cue: CueReader;
+  /** Timeline time where the clip starts, in seconds. */
+  startTime: number;
+  /** Clip length in seconds. */
+  duration: number;
+  /** Deterministic random float in [0, 1) for a seed. */
+  random: (seed?: number | string) => number;
+}
+
 /** What `setup` / `draw` / `seek` receive in a `canvasScript`. */
 export interface CanvasScriptFrame<P = Record<string, any>> extends MotionScriptUpdateArgs {
   ctx: CanvasRenderingContext2D;
@@ -789,6 +822,12 @@ export interface CanvasScriptDefinition<P extends Record<string, any> = Record<s
   seek?(this: CanvasScriptThis, frame: CanvasScriptFrame<P>): void;
   /** When the script is removed. */
   cleanup?(this: CanvasScriptThis, args: MotionScriptUnmountArgs): void;
+  /**
+   * The clip's sound effects, as a list for the whole clip. Heard in the preview
+   * AND the export, on the mixer track you choose.
+   * @example sounds({ props, cue }) { return [{ at: cue('pop', 1), sound: props.pop, track: 'SFX' }]; }
+   */
+  sounds?(args: ScriptSoundsArgs<PropValues<P>>): ScriptSound[];
   /** Where (0, 0) is. Default `'center'`. */
   origin?: 'center' | 'top-left';
   /** Clear the canvas before every draw. Default `true`. */
@@ -815,6 +854,8 @@ export interface MotionScriptDefinition<P extends Record<string, any> = Record<s
   start?(this: Record<string, any>, args: Omit<TransformStartArgs, 'props'> & { props: PropValues<P> }): void;
   /** Every frame. */
   update?(this: Record<string, any>, args: Omit<TransformUpdateArgs, 'props'> & { props: PropValues<P> }): void;
+  /** The clip's sound effects, as a list for the whole clip. */
+  sounds?(args: ScriptSoundsArgs<PropValues<P>>): ScriptSound[];
 }
 
 /** A transform (motion) script as one object. Needs `start` and/or `update`. */

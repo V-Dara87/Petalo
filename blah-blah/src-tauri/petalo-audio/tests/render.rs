@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use petalo_audio::{mix_plan, render_plan, Decoded, Decoder, FfmpegDecoder, PlanItem, RenderError, RenderPlan};
 
@@ -60,6 +60,27 @@ fn an_item_lands_on_the_exact_frame_with_its_source_offset() {
     assert_eq!(out.left[1999], 1.499);
     assert_eq!(out.right[1000], -0.5, "channels stay separate");
     assert_eq!(out.left[2000], 0.0, "silent after the item");
+}
+
+#[test]
+fn a_sound_played_many_times_is_decoded_once() {
+    struct Counting(AtomicUsize);
+    impl Decoder for Counting {
+        fn decode(&self, path: &str, start: f64, duration: f64, sample_rate: u32) -> Result<Decoded, String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            FakeDecoder.decode(path, start, duration, sample_rate)
+        }
+    }
+    let mut items: Vec<PlanItem> = (0..12).map(|i| item("pop", "ones", f64::from(i), 0.0, 0.5)).collect();
+    items.push(item("other window", "ones", 12.0, 0.25, 0.5));
+    let plan = plan(13.0, items);
+    let decoder = Counting(AtomicUsize::new(0));
+    let (out, report) = mix_plan(&plan, &decoder, &AtomicBool::new(false), &mut |_| {}).expect("mix");
+    assert_eq!(decoder.0.load(Ordering::Relaxed), 2);
+    assert_eq!(report.items_mixed, 13);
+    for second in 0..13 {
+        assert_eq!((out.left[second * 1000 + 100], out.left[second * 1000 + 700]), (1.0, 0.0));
+    }
 }
 
 #[test]

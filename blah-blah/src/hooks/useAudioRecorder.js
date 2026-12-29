@@ -128,6 +128,7 @@ export function useAudioRecorder({ inputDeviceId } = {}) {
   }, [isRecording, closeStream]);
  
   // Begin recording (also starts monitoring/level meter if not already).
+  // Resolves false when the microphone could not be opened.
   const startRecording = useCallback(async () => {
     setError(null);
     try {
@@ -175,9 +176,11 @@ export function useAudioRecorder({ inputDeviceId } = {}) {
         startedAt: Date.now(),
       };
       setIsRecording(true);
+      return true;
     } catch (err) {
       setError(err.message || 'Could not start recording');
       setIsRecording(false);
+      return false;
     }
   }, [startMonitoring, teardownCapture]);
  

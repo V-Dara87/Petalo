@@ -39,6 +39,7 @@ import {
 } from '../engine/exportRunner';
 import { createLogger } from '../utils/logger.js';
 import { renderExportAudio } from './exportAudio.js';
+import { withScriptSounds } from '../engine/scriptSounds.js';
 import { measureLoudness } from './loudness.js';
 
 const log = createLogger('bridge');
@@ -319,6 +320,7 @@ export async function renderBridgeAudio({
   duration,
   entities = [],
   tracks = [],
+  scripts = [],
   mediaAssets = [],
   sampleRate = 48000,
 }) {
@@ -327,7 +329,7 @@ export async function renderBridgeAudio({
   if (!isSafeBridgeId(String(id))) throw new Error('Unsafe command id.');
 
   const rendered = await renderExportAudio({
-    entities,
+    entities: withScriptSounds({ entities, tracks, scripts, mediaAssets }),
     tracks,
     mediaAssets,
     exportStartTime: start,

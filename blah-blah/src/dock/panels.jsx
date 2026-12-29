@@ -9,6 +9,7 @@ import { Dopesheet } from '../components/Dopesheet/Dopesheet';
 import { CurveEditorTab } from '../components/shared/CurveEditor';
 import { SilenceRemoverPanel } from '../components/silence-remover/SilenceRemoverPanel';
 import { SubtitlesPanel } from '../components/subtitles/SubtitlesPanel';
+import { LibraryPanel } from '../components/library/LibraryPanel';
 import { MixerPanel } from '../components/mixer/MixerPanel';
 import { ConsolePanel } from '../components/shared/ConsolePanel';
 import { PackageManagerPanel } from '../components/modals/PackageManagerModal';
@@ -19,7 +20,9 @@ import { useRecordingLevel } from '../hooks/recordingLevel';
 import { useSilencePreview } from '../hooks/silencePreview';
 import { useTimelineView } from './TimelineViewContext';
 import { useCurrentTime, useThrottledCurrentTime, useIsPlaying, useIsLooping, usePlaybackStore } from '../hooks/PlaybackContext';
+import { ITEM_KIND_SHARED } from '../utils/dragData';
 import { loadAudioSettings } from '../services/audioSettings';
+import { useScriptSoundMarks } from '../hooks/useScriptSounds';
 import { getTrackFxActions, useTrackFxRevision } from '../utils/trackFxStore';
  
 export const ProjectDockPanel = memo(function ProjectDockPanel() {
@@ -32,8 +35,7 @@ export const ProjectDockPanel = memo(function ProjectDockPanel() {
   const projectFolderHandle = useEditorSelector((s) => s.projectFolderHandle);
   const sharedLibraryItems = useEditorSelector((s) => s.sharedLibraryItems);
   const {
-    onSharePrefab, onShareScript, onShareMedia, onRemoveSharedItem, onMoveSharedItem, onImportSharedItem,
-    onUpdateScriptFromLibrary, onExportSharedLibrary, onImportSharedLibrary,
+    onSharePrefab, onShareScript, onShareMedia, onUpdateScriptFromLibrary,
     onAddMediaAsset, onRemoveMediaAsset, onRemovePrefab, onRemoveScript,
     onRenameMediaAsset, onRenamePrefab, onRenameScript,
     onCreateScript, onOpenScriptEditor,
@@ -50,15 +52,10 @@ export const ProjectDockPanel = memo(function ProjectDockPanel() {
       scripts={scripts}
       projectFolderHandle={projectFolderHandle}
       sharedItems={sharedLibraryItems}
-      onRemoveSharedItem={onRemoveSharedItem}
-      onMoveSharedItem={onMoveSharedItem}
       onSharePrefab={onSharePrefab}
       onShareScript={onShareScript}
       onShareMedia={onShareMedia}
-      onImportSharedItem={onImportSharedItem}
       onUpdateScriptFromLibrary={onUpdateScriptFromLibrary}
-      onExportSharedLibrary={onExportSharedLibrary}
-      onImportSharedLibrary={onImportSharedLibrary}
       onAddMediaAsset={onAddMediaAsset}
       onRemoveMediaAsset={onRemoveMediaAsset}
       onRemovePrefab={onRemovePrefab}
@@ -257,6 +254,8 @@ export const TimelineDockPanel = memo(function TimelineDockPanel() {
   const tracks = useEditorSelector((s) => s.tracks);
   const entities = useEditorSelector((s) => s.entities);
   const mediaAssets = useEditorSelector((s) => s.mediaAssets);
+  const scripts = useEditorSelector((s) => s.scripts);
+  const soundMarks = useScriptSoundMarks({ entities, tracks, scripts, mediaAssets });
   const calculatedDuration = useEditorSelector((s) => s.calculatedDuration);
   // Global editor preferences: the timeline's canvas renderer toggle lives
   // in services/editorSettings.js and is exposed here via the settings modal
@@ -266,6 +265,7 @@ export const TimelineDockPanel = memo(function TimelineDockPanel() {
   const snappingEnabled = useEditorSelector((s) => s.snappingEnabled);
   const selectedIds = useEditorSelector((s) => s.selectedIds);
   const recordingTrackId = useEditorSelector((s) => s.recordingTrackId);
+  const canRedoTake = useEditorSelector((s) => s.canRedoTake);
   const recordingStartTime = useEditorSelector((s) => s.recordingStartTime);
   const exportRange = useEditorSelector((s) => s.exportRange);
   const isPrefabMode = useEditorSelector((s) => s.isPrefabMode);
@@ -285,6 +285,7 @@ export const TimelineDockPanel = memo(function TimelineDockPanel() {
     handleDropItemOnTrack, handleAttachScriptToEntity,
     onAddMediaAsset,
     onToggleRecordTrack,
+    onRedoTake,
     setExportRange,
     onSplitVideoAndAudio,
     onOpenSilenceRemover,
@@ -357,6 +358,7 @@ export const TimelineDockPanel = memo(function TimelineDockPanel() {
         tracks={tracks}
         clips={entities}
         mediaAssets={mediaAssets}
+        soundMarks={soundMarks}
         totalDuration={calculatedDuration}
         pixelsPerSecond={pixelsPerSecond}
         selectedClipId={selectedEntityId}
@@ -389,6 +391,7 @@ export const TimelineDockPanel = memo(function TimelineDockPanel() {
         onOpenSilenceRemoverForTrack={onOpenSilenceRemoverForTrack}
         silencePreviewData={silencePreviewData}
         onToggleRecordTrack={onToggleRecordTrack}
+        onRedoTake={canRedoTake ? onRedoTake : null}
         onZoomIn={onZoomIn}
         onZoomOut={onZoomOut}
         onSetPixelsPerSecond={setPixelsPerSecond}
@@ -623,6 +626,52 @@ export const SubtitlesDockPanel = memo(function SubtitlesDockPanel({ api } = {})
       onUpdateEntity={shown.onUpdateEntity}
       onSeek={shown.onSeek}
       onOpenPackageManager={shown.onOpenPackageManager}
+    />
+  );
+});
+
+export const LibraryDockPanel = memo(function LibraryDockPanel({ api } = {}) {
+  const isVisible = useDockPanelVisible(api);
+  const scripts = useEditorSelector((s) => s.scripts);
+  const savedItems = useEditorSelector((s) => s.sharedLibraryItems);
+  const {
+    handleDropItemOnTrack, onImportSharedItem, onSharePrefab, onShareScript, onShareMedia,
+    onMoveSharedItem, onRemoveSharedItem, onExportSharedLibrary, onImportSharedLibrary,
+  } = useEditorActions();
+  const editorStore = useEditorStore();
+  const playback = usePlaybackStore();
+
+  const handleSave = useCallback(
+    (kind, item) => ({ prefab: onSharePrefab, script: onShareScript, media: onShareMedia })[kind](item),
+    [onSharePrefab, onShareScript, onShareMedia],
+  );
+
+  // On the selected clip's track, else on the first track that is not locked.
+  const handleAdd = useCallback((item) => {
+    const { entities, tracks, selectedEntityId } = editorStore.getState();
+    const selected = entities.find((e) => e.id === selectedEntityId);
+    const track = tracks.find((t) => t.id === selected?.trackId && !t.locked) || tracks.find((t) => !t.locked);
+    if (!track) return;
+    handleDropItemOnTrack({
+      itemType: ITEM_KIND_SHARED,
+      itemData: item,
+      targetTrackId: track.id,
+      startTime: playback.getCurrentTime(),
+    });
+  }, [editorStore, playback, handleDropItemOnTrack]);
+
+  return (
+    <LibraryPanel
+      isVisible={isVisible}
+      projectScripts={scripts}
+      savedItems={savedItems}
+      onAdd={handleAdd}
+      onCopy={onImportSharedItem}
+      onSave={handleSave}
+      onMove={onMoveSharedItem}
+      onRemove={onRemoveSharedItem}
+      onExport={onExportSharedLibrary}
+      onImport={onImportSharedLibrary}
     />
   );
 });

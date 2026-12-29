@@ -177,7 +177,7 @@ export const ExplorerCommandBar = memo(function ExplorerCommandBar({
           <button
             className="explorer-cmd-icon-btn"
             onClick={onShare}
-            title="Save to Shared Library"
+            title="Save to Library"
           >
             <Share2 size={13} />
             <span className="cmd-btn-text">Share</span>

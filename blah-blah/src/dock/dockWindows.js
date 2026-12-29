@@ -17,6 +17,7 @@ export const AVAILABLE_DOCK_WINDOWS = [
   { id: 'packageManager', component: 'packageManager', title: 'Package Manager', iconName: 'Package', desc: 'Models, presets & libraries' },
   { id: 'notes', component: 'notes', title: 'Notes', iconName: 'MessageSquare', desc: 'Frame notes for AI agents' },
   { id: 'subtitles', component: 'subtitles', title: 'Subtitles', iconName: 'Captions', desc: 'Subtitle editor & voice sync' },
+  { id: 'library', component: 'library', title: 'Library', iconName: 'Library', desc: 'Scripts, media & prefabs for every project' },
   { id: 'scriptEditor', component: 'scriptEditor', title: 'Script Editor', iconName: 'FileCode', desc: 'Edit Scripts beside the preview' },
 ];
 

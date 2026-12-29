@@ -1760,8 +1760,14 @@ function withDefaults(defaults, given) {
   return out;
 }
 
-const CANVAS_SCRIPT_KEYS = ['props', 'setup', 'draw', 'seek', 'cleanup', 'origin', 'clear'];
-const MOTION_SCRIPT_KEYS = ['props', 'start', 'update'];
+const CANVAS_SCRIPT_KEYS = ['props', 'setup', 'draw', 'seek', 'cleanup', 'sounds', 'origin', 'clear'];
+const MOTION_SCRIPT_KEYS = ['props', 'start', 'update', 'sounds'];
+
+/** `sounds` runs without a canvas or an instance, so it lives on the class. */
+function attachSounds(Script, def, defaults) {
+  if (def.sounds) Script.sounds = (args) => def.sounds({ ...args, props: withDefaults(defaults, args && args.props) });
+  return Script;
+}
 
 /**
  * A 2D canvas script as one object.
@@ -1773,6 +1779,7 @@ const MOTION_SCRIPT_KEYS = ['props', 'start', 'update'];
  *   draw     required, every frame.                     draw({ ctx, width, height, time, props, … })
  *   seek     optional, when the playhead jumps.         seek({ time, props })
  *   cleanup  optional, when the script is removed.
+ *   sounds   optional, the clip's sound effects as a list.  sounds({ props, cue, duration })
  *   origin   'center' (default: 0,0 is the middle) or 'top-left'.
  *   clear    true (default): the canvas is cleared before every draw.
  *
@@ -1846,7 +1853,7 @@ export function canvasScript(def) {
       }
     }
   }
-  return DefinedCanvasScript;
+  return attachSounds(DefinedCanvasScript, def, defaults);
 }
 
 /**
@@ -1855,6 +1862,7 @@ export function canvasScript(def) {
  *   props   Inspector fields.
  *   start   optional, once: set up tweens.  start({ transform, tween, props, … })
  *   update  optional, every frame.          update({ transform, props, time, … })
+ *   sounds  optional, the clip's sound effects as a list.
  *
  * At least one of `start` / `update` is required.
  */
@@ -1875,7 +1883,7 @@ export function motionScript(def) {
       if (def.update) def.update.call(this, { ...args, props: withDefaults(defaults, args && args.props) });
     }
   }
-  return DefinedMotionScript;
+  return attachSounds(DefinedMotionScript, def, defaults);
 }
 
 // ─── Easing & Interpolation helpers ──────────────────────────────────────────

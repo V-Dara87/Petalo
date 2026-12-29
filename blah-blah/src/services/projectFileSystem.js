@@ -627,7 +627,7 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
           // panel-level fields can persist).
           folder: indexed?.folder ?? null,
           createdAt: indexed?.createdAt ?? undefined,
-          // Shared Library baseline ({ sharedName, hash }) — see
+          // Library baseline ({ sharedName, hash }) — see
           // hooks/useSharedLibraryActions.js. Undefined for scripts that never
           // touched the library.
           origin: indexed?.origin ?? undefined,

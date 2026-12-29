@@ -1,0 +1,194 @@
+/* Library dock tab (components/library/LibraryPanel.jsx).
+   Colours resolve to the editor's theme variables (index.css / themeSettings.js). */
+
+.library-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--unity-dark);
+  color: var(--unity-text);
+  font-size: 11px;
+}
+
+.library-toolbar {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--unity-panel);
+  border-bottom: 1px solid var(--unity-border);
+}
+
+.library-toolbar input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--unity-text);
+  background: var(--unity-dark);
+  border: 1px solid var(--unity-border);
+  border-radius: 4px;
+}
+
+.library-toolbar button,
+.library-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  color: var(--unity-text);
+  background: var(--unity-panel);
+  border: 1px solid var(--unity-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.library-message {
+  margin: 0;
+  padding: 16px;
+  color: var(--unity-text-muted);
+  text-align: center;
+}
+
+.library-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px 0;
+}
+
+.library-filters button {
+  padding: 2px 8px;
+  font-size: 10px;
+  color: var(--unity-text-muted);
+  background: none;
+  border: 1px solid var(--unity-border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.library-filters button[aria-pressed='true'] {
+  color: var(--unity-text);
+  background: var(--unity-panel);
+  border-color: var(--unity-accent, #38bdf8);
+}
+
+.library-filters span {
+  opacity: 0.6;
+}
+
+.library-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.library-scroll h4 {
+  margin: 0;
+  padding: 8px 8px 0;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--unity-text-muted);
+}
+
+.library-panel.is-drop-target,
+.library-scroll section.is-drop-target {
+  outline: 1px dashed var(--unity-accent, #38bdf8);
+  outline-offset: -2px;
+}
+
+.library-new-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+}
+
+.library-new-folder input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 11px;
+  color: var(--unity-text);
+  background: var(--unity-dark);
+  border: 1px solid var(--unity-border);
+  border-radius: 4px;
+}
+
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  align-content: start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+}
+
+.library-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px;
+  background: var(--unity-panel);
+  border: 1px solid var(--unity-border);
+  border-radius: 6px;
+  cursor: grab;
+}
+
+.library-card:hover {
+  border-color: var(--unity-accent, #38bdf8);
+}
+
+.library-picture {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 110px;
+  overflow: hidden;
+  color: var(--unity-text-dim);
+  background: #000;
+  border-radius: 4px;
+}
+
+.library-picture img,
+.library-picture video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.library-add {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  opacity: 0;
+}
+
+.library-card:hover .library-add,
+.library-add:focus-visible {
+  opacity: 1;
+}
+
+.library-status {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 1px 5px;
+  font-size: 9px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.7);
+  border-radius: 3px;
+}
+
+.library-description {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--unity-text-muted);
+  font-size: 10px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}

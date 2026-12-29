@@ -11,10 +11,12 @@
 //! - gain: constant `volume`, or the item's gain points interpolated linearly
 //!   (`linearRampToValueAtTime` between 10 ms points).
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::decode::{Decoded, Decoder};
@@ -56,6 +58,16 @@ impl From<String> for RenderError {
     }
 }
 
+/// The file and window an item decodes; equal keys decode to equal samples.
+type DecodeKey<'a> = (&'a str, u64, u64);
+
+fn decode_key(item: &PlanItem) -> DecodeKey<'_> {
+    (item.source_path.as_deref().unwrap_or_default(), item.decode_start.to_bits(), item.decode_end.to_bits())
+}
+
+/// Longest repeated sound kept decoded between uses.
+const KEEP_SECONDS: usize = 10;
+
 /// Mix the plan into memory. `progress` receives 0..1 after each item.
 pub fn mix_plan(
     plan: &RenderPlan,
@@ -81,15 +93,29 @@ pub fn mix_plan(
     let mut mixed = 0usize;
     let mut skipped = 0usize;
 
+    let mut uses: HashMap<DecodeKey, usize> = HashMap::new();
+    for item in &plan.items {
+        *uses.entry(decode_key(item)).or_default() += 1;
+    }
+    let mut kept: HashMap<DecodeKey, Arc<Decoded>> = HashMap::new();
+
     for (batch_index, batch) in plan.items.chunks(DECODE_PARALLELISM).enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(RenderError::Cancelled);
         }
         let decode_started = Instant::now();
+        // The same sound effect played many times is decoded once.
+        let mut missing: Vec<&PlanItem> = Vec::new();
+        for item in batch {
+            let key = decode_key(item);
+            if !kept.contains_key(&key) && !missing.iter().any(|other| decode_key(other) == key) {
+                missing.push(item);
+            }
+        }
         let decoded: Vec<Result<Decoded, String>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
+            let handles: Vec<_> = missing
                 .iter()
-                .map(|item| {
+                .map(|&item| {
                     scope.spawn(move || {
                         let path = item.source_path.as_deref().unwrap_or_default();
                         decoder
@@ -105,14 +131,19 @@ pub fn mix_plan(
         });
         decode_ms += decode_started.elapsed().as_millis();
 
-        for (item, buffer) in batch.iter().zip(decoded) {
-            let buffer = buffer?;
-            if schedule_item(item, &buffer, sr, &mut out) {
+        for (item, buffer) in missing.iter().zip(decoded) {
+            kept.insert(decode_key(item), Arc::new(buffer?));
+        }
+
+        for item in batch {
+            if schedule_item(item, &kept[&decode_key(item)], sr, &mut out) {
                 mixed += 1;
             } else {
                 skipped += 1;
             }
         }
+        // Only short sounds that play again stay in memory.
+        kept.retain(|key, buffer| uses[key] > 1 && buffer.frames() <= sr as usize * KEEP_SECONDS);
         let done = ((batch_index + 1) * DECODE_PARALLELISM).min(plan.items.len());
         progress(done as f64 / total as f64);
     }

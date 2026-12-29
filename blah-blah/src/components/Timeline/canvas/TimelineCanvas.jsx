@@ -296,6 +296,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   recordingStartTime = 0,
   recordingLevel = 0,
   silenceCuts = null,
+  soundMarks = null,
   /** The `.lanes-wrapper` scroll element — source of scrollLeft/scrollTop. */
   scrollRef,
   className = '',
@@ -458,6 +459,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     recordingStartTime,
     recordingLevel,
     silenceCuts,
+    soundMarks,
     dragOverTrackId,
   };
   const themeRef = useRef(null);
@@ -683,6 +685,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             }
           : null,
         silenceCuts: cuts,
+        soundMarks: latestRef.current.soundMarks,
         ducking: (() => {
           const cache = duckingCacheRef.current;
           const { clips: allClips, tracks: allTracks } = latestRef.current;
@@ -748,7 +751,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   // box (dockview shows/hides panels, so the size can change without a scroll).
   useEffect(() => {
     schedule();
-  }, [schedule, scene, selectedIds, exportRange, recordingTrackId, recordingStartTime, recordingLevel, silenceCuts, stateVersion, hoverVersion, lassoVersion, pickwhipVersion, dragOverTrackId]);
+  }, [schedule, scene, selectedIds, exportRange, recordingTrackId, recordingStartTime, recordingLevel, silenceCuts, soundMarks, stateVersion, hoverVersion, lassoVersion, pickwhipVersion, dragOverTrackId]);
  
   // While recording, the preview bar grows with the playhead, which moves
   // without any React re-render — so subscribe to the playback store's frame

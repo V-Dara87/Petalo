@@ -1,5 +1,5 @@
 /**
- * App-wide Shared Library storage — prefabs, scripts & media that live OUTSIDE any
+ * App-wide Library storage — prefabs, scripts & media that live OUTSIDE any
  * single project directory so they persist across every project (Feature 2:
  * the app-wide shared folder). Nothing here touches the File System Access
  * project handle: storage is browser-side only.
@@ -10,7 +10,7 @@
  *     type: 'prefab' | 'script' | 'media';
  *     data: any;        // prefab JSON (project-prefab shape), script
  *                       // { name, code, description, deps }, or media
- *                       // { blob, mediaType: 'video'|'audio', duration,
+ *                       // { blob, mediaType: 'video'|'audio'|'image', duration,
  *                       //   size, mimeType }. The Blob itself is stored
  *                       // (IndexedDB structured-clones Blobs) because a
  *                       // blob:/asset URL would not survive a reload.
@@ -21,7 +21,7 @@
  *                       // "library changed" from "my copy changed".
  *     createdAt: number;
  *     folder?: string;  // optional one-level subfolder name within the
- *                       // Shared Library section (same model as project
+ *                       // Library section (same model as project
  *                       // media/prefabs/scripts — see ProjectPanel.jsx)
  *   }
  *
@@ -252,6 +252,10 @@ export function moveAllSharedItemsInFolder(fromFolder, toFolder) {
 
 const newId = () => `shared-${crypto.randomUUID()}`;
 
+/** 'video' | 'audio' | 'image'. Images used to be saved as audio, so the file's own type wins. */
+export const savedMediaKind = (data) =>
+  (/^(video|audio|image)\//.exec(data?.mimeType || data?.blob?.type || '')?.[1] || data?.mediaType || 'audio');
+
 /** Convenience: build a prefab SharedItem (not yet stored). */
 export function makeSharedPrefabItem(prefab) {
   const data = JSON.parse(JSON.stringify(prefab || {}));
@@ -267,7 +271,7 @@ export function makeSharedPrefabItem(prefab) {
 
 /**
  * Convenience: build a media SharedItem (not yet stored).
- * @param {{ name: string, type: 'video'|'audio', duration?: number, size?: number }} asset
+ * @param {{ name: string, type: 'video'|'audio'|'image', duration?: number, size?: number }} asset
  * @param {Blob} blob  the file's actual bytes
  */
 export function makeSharedMediaItem(asset, blob) {
@@ -277,7 +281,8 @@ export function makeSharedMediaItem(asset, blob) {
     type: 'media',
     data: {
       blob,
-      mediaType: asset?.type === 'video' ? 'video' : 'audio',
+      mediaType: ['video', 'image'].includes(asset?.type) ? asset.type : 'audio',
+      ...(asset?.type === 'image' ? { width: asset.width, height: asset.height } : null),
       duration: asset?.duration,
       size: blob?.size ?? asset?.size,
       mimeType: blob?.type || '',
@@ -377,7 +382,7 @@ export function parseLibrary(text) {
     throw new Error('This file is not valid JSON.');
   }
   if (!doc || doc.format !== LIBRARY_FILE_FORMAT || !Array.isArray(doc.items)) {
-    throw new Error('This is not a Shared Library backup file.');
+    throw new Error('This is not a Library backup file.');
   }
   if (typeof doc.version === 'number' && doc.version > LIBRARY_FILE_VERSION) {
     throw new Error('This backup was made by a newer version of the app.');

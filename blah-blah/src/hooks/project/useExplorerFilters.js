@@ -9,7 +9,6 @@ import { detectScriptKind } from '../../engine/scriptRunner';
  * @param {any[]} params.mediaAssets
  * @param {any[]} params.prefabs
  * @param {any[]} params.scripts
- * @param {any[]} params.sharedItems
  * @param {{section:string|null, folder:string|null}} params.currentLocation
  * @param {Record<string,string[]>} params.foldersBySection
  */
@@ -17,7 +16,6 @@ export function useExplorerFilters({
   mediaAssets,
   prefabs,
   scripts,
-  sharedItems,
   currentLocation,
   foldersBySection,
 }) {
@@ -72,11 +70,6 @@ export function useExplorerFilters({
   const query = searchQuery.toLowerCase().trim();
 
   // Filtered lists per section
-  const filteredShared = useMemo(
-    () => sortList(sharedItems.filter((i) => (i.name || '').toLowerCase().includes(query))),
-    [sharedItems, query, sortList]
-  );
-
   const filteredPrefabs = useMemo(
     () => sortList(prefabs.filter((p) => (p.name || '').toLowerCase().includes(query))),
     [prefabs, query, sortList]
@@ -114,9 +107,8 @@ export function useExplorerFilters({
     if (currentLocation.section === 'media') return filteredMedia;
     if (currentLocation.section === 'prefabs') return filteredPrefabs;
     if (currentLocation.section === 'scripts') return filteredScripts;
-    if (currentLocation.section === 'shared') return filteredShared;
     return [];
-  }, [currentLocation.section, filteredMedia, filteredPrefabs, filteredScripts, filteredShared]);
+  }, [currentLocation.section, filteredMedia, filteredPrefabs, filteredScripts]);
 
   const filteredItemsInView = useMemo(() => {
     if (!currentLocation.section) return [];
@@ -148,7 +140,6 @@ export function useExplorerFilters({
     setScriptKindFilter,
     sortList,
     handleSortByColumn,
-    filteredShared,
     filteredPrefabs,
     filteredMedia,
     filteredScripts,

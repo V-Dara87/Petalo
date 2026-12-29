@@ -225,6 +225,7 @@ export function readTimelineTheme(el) {
  * @param {object|null} [params.state.recording] {trackId, startTime, level}
  * @param {Map<string, object>|null} [params.state.dragPreview] drag-preview geometry per clip id (utils/dragPreview.js)
  * @param {Map<string, object>} [params.state.silenceCuts] clipId -> cuts[]
+ * @param {Map<string, number[]>} [params.state.soundMarks] clipId -> times its scripts make a sound
  * @param {(item: object) => object|null} [params.state.peaksFor] envelope lookup for a clip
  * @param {(item: object) => boolean} [params.state.peaksPending] true while THAT clip's peaks are still being built
  * @returns {{ drawnClips: number }}
@@ -312,6 +313,7 @@ export function drawTimelineScene(ctx, {
       parentIdsOfSelected,
       hover: state.hover,
       silenceCuts: state.silenceCuts,
+      soundMarks: state.soundMarks,
       ducking: state.ducking,
       peaksFor: state.peaksFor,
       peaksPending: state.peaksPending,
@@ -466,6 +468,7 @@ function drawClipCard(ctx, {
   parentIdsOfSelected,
   hover,
   silenceCuts,
+  soundMarks,
   ducking,
   peaksFor,
   peaksPending,
@@ -569,6 +572,7 @@ function drawClipCard(ctx, {
   // Subtitle phrases as editable blocks along the bottom of the card.
   drawSubtitlePhrases(ctx, { item, hover, view, pps });
 
+  drawSoundMarks(ctx, { item, times: soundMarks?.get?.(item.id), view });
   drawCueFlags(ctx, { item, hover, view });
 
   // Visible trim grips, so it is clear where to grab to change the clip range.
@@ -628,6 +632,29 @@ function drawClipCard(ctx, {
   } else if (item.isMissingMedia) {
     ctx.fillStyle = MISSING_MEDIA_COLOR;
     ctx.fillText('⚠', x + w - 14, y + 9);
+  }
+  ctx.restore();
+}
+
+const SOUND_MARK = '#4ade80';
+const SOUND_MARK_EDGE = 'rgba(0, 0, 0, 0.55)';
+
+/** Where the clip's scripts make a sound (engine/scriptSounds.js): ticks on the top edge. */
+function drawSoundMarks(ctx, { item, times, view }) {
+  const duration = item.duration ?? item.clip?.duration;
+  if (!times || !(duration > 0)) return;
+  const pps = item.width / duration;
+  let last = -Infinity;
+  ctx.save();
+  for (const time of times) {
+    const x = Math.round(item.x + time * pps);
+    if (x > view.scrollLeft + view.width || time > duration) break;
+    if (x < view.scrollLeft - 4 || x - last < 4) continue; // too dense to tell apart
+    last = x;
+    ctx.fillStyle = SOUND_MARK_EDGE;
+    ctx.fillRect(x - 1, item.y, 4, 8);
+    ctx.fillStyle = SOUND_MARK;
+    ctx.fillRect(x, item.y, 2, 7);
   }
   ctx.restore();
 }

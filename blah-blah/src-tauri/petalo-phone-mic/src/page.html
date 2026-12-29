@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1b1d21">
+<title>Petalo microphone</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; gap: 20px; padding: 24px;
+         background: #1b1d21; color: #eceff4; text-align: center; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  p { margin: 0; line-height: 1.5; color: #b3bac5; }
+  main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; }
+  button { font: inherit; color: inherit; border: 0; border-radius: 12px; padding: 14px 22px; background: #333842; }
+  button:active { background: #444b58; }
+  button:disabled { opacity: .45; }
+  .primary { background: #2f7d5b; font-size: 18px; font-weight: 600; }
+  #status { min-height: 1.5em; font-size: 15px; }
+  #status.bad { color: #ffb4a6; }
+  #time { font-size: 52px; font-weight: 300; font-variant-numeric: tabular-nums; }
+  #record { width: 148px; height: 148px; border-radius: 50%; padding: 0; font-size: 18px; font-weight: 600;
+            background: #d3483d; box-shadow: 0 0 0 8px #d3483d33; }
+  .recording #record { border-radius: 28px; }
+  .recording #time { color: #ff8b80; }
+  #meter { width: min(320px, 80vw); height: 12px; border-radius: 6px; background: #333842; overflow: hidden; }
+  #level { height: 100%; width: 0; background: #4ade80; }
+  #level.loud { background: #ff6b5e; }
+  label { display: flex; gap: 10px; align-items: center; color: #b3bac5; }
+  input[type=checkbox] { width: 20px; height: 20px; accent-color: #2f7d5b; }
+  #unsent { width: min(420px, 100%); margin: 0 auto; padding: 0; list-style: none; display: grid; gap: 10px; }
+  #unsent li { display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 12px; background: #262a31; }
+  #unsent span { flex: 1; text-align: left; }
+  #unsent button { padding: 10px 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <h1>Petalo microphone</h1>
+  <main id="setup">
+    <p>Use this phone to record your voice into the project that is open in Petalo.</p>
+    <button id="allow" class="primary">Use this phone's microphone</button>
+  </main>
+  <main id="recorder" hidden>
+    <div id="time">0:00.0</div>
+    <button id="record" disabled>Record</button>
+    <button id="redo" disabled>Redo last take</button>
+    <div id="meter"><div id="level"></div></div>
+    <label><input type="checkbox" id="denoise"> Reduce background noise</label>
+  </main>
+  <p id="status" role="status"></p>
+  <ul id="unsent"></ul>
+  <p id="hint" hidden>Keep this page open and the screen on while recording.</p>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const base = location.pathname;
+
+function say(text, bad = false) {
+  $('status').textContent = text;
+  $('status').classList.toggle('bad', bad);
+}
+
+// ─── Backup on the phone ─────────────────────────────────────────────────────
+// Every second of a take is also written to the browser's storage, so a take
+// survives a closed tab or a lost connection. It is deleted once Petalo has it.
+
+const storage = new Promise((resolve) => {
+  try {
+    const open = indexedDB.open('petalo-mic', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('parts', { keyPath: ['take', 'part'] });
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => resolve(null);
+  } catch {
+    resolve(null);
+  }
+});
+const partsOf = (take) => IDBKeyRange.bound([take, 0], [take, Infinity]);
+
+async function withParts(mode, work) {
+  const db = await storage;
+  if (!db) return null;
+  return new Promise((resolve) => {
+    const tx = db.transaction('parts', mode);
+    const request = work(tx.objectStore('parts'));
+    tx.oncomplete = () => resolve(request.result);
+    tx.onerror = tx.onabort = () => resolve(null);
+  });
+}
+
+// ─── WAV ─────────────────────────────────────────────────────────────────────
+
+function wavFile(parts, rate) {
+  const bytes = parts.reduce((sum, p) => sum + p.byteLength, 0);
+  const head = new DataView(new ArrayBuffer(44));
+  const text = (at, s) => [...s].forEach((c, i) => head.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); head.setUint32(4, 36 + bytes, true); text(8, 'WAVEfmt ');
+  head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true);
+  head.setUint32(24, rate, true); head.setUint32(28, rate * 2, true);
+  head.setUint16(32, 2, true); head.setUint16(34, 16, true);
+  text(36, 'data'); head.setUint32(40, bytes, true);
+  return new Blob([head, ...parts], { type: 'audio/wav' });
+}
+
+function clock(seconds) {
+  const tenths = Math.floor(seconds * 10);
+  return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths / 10) % 60).padStart(2, '0')}.${tenths % 10}`;
+}
+
+// ─── Microphone ──────────────────────────────────────────────────────────────
+
+const CAPTURE = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.block = new Int16Array(2048); this.at = 0; this.peak = 0; }
+  process([input]) {
+    const samples = input[0];
+    if (!samples) return true;
+    for (const raw of samples) {
+      const s = Math.max(-1, Math.min(1, raw));
+      this.peak = Math.max(this.peak, Math.abs(s));
+      this.block[this.at++] = Math.round(s * 32767);
+      if (this.at === this.block.length) {
+        this.port.postMessage({ block: this.block.buffer, peak: this.peak }, [this.block.buffer]);
+        this.block = new Int16Array(2048); this.at = 0; this.peak = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('capture', Capture);`;
+
+let mic = null;       // { stream, context }
+let current = null;   // the take being recorded: { id, parts, fresh, saved, samples }
+
+async function openMic() {
+  closeMic();
+  // Phones process speech for calls by default, which sounds thin in a video.
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      channelCount: 1,
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: $('denoise').checked,
+    },
+  });
+  const context = new AudioContext();
+  mic = { stream, context };
+  const module = URL.createObjectURL(new Blob([CAPTURE], { type: 'text/javascript' }));
+  await context.audioWorklet.addModule(module);
+  URL.revokeObjectURL(module);
+  const capture = new AudioWorkletNode(context, 'capture', { numberOfOutputs: 1 });
+  capture.port.onmessage = ({ data }) => onBlock(data);
+  // Connected to the output so it runs; it writes nothing, so it is silent.
+  context.createMediaStreamSource(stream).connect(capture).connect(context.destination);
+  await context.resume();
+  stream.getAudioTracks()[0].addEventListener('ended', () => {
+    problem('The phone took the microphone away. Reload this page.');
+    if (current) { finishTake(); tell({ type: 'stop' }); }
+  });
+}
+
+function closeMic() {
+  mic?.stream.getTracks().forEach((track) => track.stop());
+  mic?.context.close();
+  mic = null;
+}
+
+function onBlock({ block, peak }) {
+  $('level').style.width = `${Math.min(100, Math.sqrt(peak) * 100)}%`;
+  $('level').classList.toggle('loud', peak > 0.97);
+  tell({ type: 'level', level: peak });
+  if (!current) return;
+  current.parts.push(block);
+  current.fresh.push(block);
+  current.samples += block.byteLength / 2;
+  $('time').textContent = clock(current.samples / current.rate);
+  if (current.fresh.length >= 24) backUp(current);
+}
+
+function backUp(take) {
+  if (!take.fresh.length) return;
+  const row = { take: take.id, part: take.saved++, rate: take.rate, data: new Blob(take.fresh) };
+  take.fresh = [];
+  // Kept as a buffer: some browsers cannot store blobs.
+  row.data.arrayBuffer().then((data) => withParts('readwrite', (parts) => parts.put({ ...row, data })));
+}
+
+// Takes that are over, also the ones found after a reload. Petalo may still name
+// one as being recorded; starting it again would replace it with a short one.
+const finished = new Set();
+
+function startTake(id) {
+  current = { id, parts: [], fresh: [], saved: 0, samples: 0, rate: mic.context.sampleRate };
+  document.body.classList.add('recording');
+  showButtons();
+  say('Recording');
+  tell({ type: 'started', take: id });
+}
+
+function finishTake() {
+  const take = current;
+  current = null;
+  document.body.classList.remove('recording');
+  showButtons();
+  backUp(take);
+  queue(take.id, wavFile(take.parts, take.rate), take.samples / take.rate);
+}
+
+// ─── Sending ─────────────────────────────────────────────────────────────────
+
+const RETRY_MS = 3000;
+const unsent = new Map(); // take id -> { file, seconds, auto, busy }
+
+function queue(id, file, seconds, auto = true) {
+  finished.add(id);
+  unsent.set(id, { file, seconds, auto, busy: false });
+  showUnsent();
+  if (auto) send(id);
+}
+
+async function send(id) {
+  const take = unsent.get(id);
+  if (!take || take.busy) return;
+  take.busy = true;
+  take.auto = true;
+  showUnsent();
+  try {
+    const answer = await fetch(`${base}take/${id}`, { method: 'POST', body: take.file });
+    if (!answer.ok) throw new Error(await answer.text() || `error ${answer.status}`);
+    unsent.delete(id);
+    await withParts('readwrite', (parts) => parts.delete(partsOf(id)));
+    if (!current) say('Sent to Petalo');
+  } catch (err) {
+    take.busy = false;
+    setTimeout(() => send(id), RETRY_MS);
+    if (!current) say(`Not sent yet, the take is safe on this phone. (${err.message})`, true);
+  }
+  showUnsent();
+}
+
+function showUnsent() {
+  $('unsent').replaceChildren(...[...unsent].map(([id, take]) => {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = `${take.busy ? 'Sending' : 'Not sent'}: ${clock(take.seconds)}`;
+    row.append(name);
+    if (!take.busy) {
+      const again = document.createElement('button');
+      again.textContent = 'Send';
+      again.onclick = () => send(id);
+      const save = document.createElement('button');
+      save.textContent = 'Save';
+      save.onclick = () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(take.file);
+        link.download = `voice-${id.slice(0, 8)}.wav`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      };
+      const drop = document.createElement('button');
+      drop.textContent = 'Delete';
+      drop.onclick = () => {
+        if (!confirm('Delete this recording from the phone?')) return;
+        unsent.delete(id);
+        withParts('readwrite', (parts) => parts.delete(partsOf(id)));
+        showUnsent();
+      };
+      row.append(again, save, drop);
+    }
+    return row;
+  }));
+}
+
+/** Takes left behind by a closed tab wait here until someone presses Send. */
+async function findLeftovers() {
+  const rows = await withParts('readonly', (parts) => parts.getAll()) || [];
+  const takes = new Map();
+  for (const row of rows) takes.set(row.take, [...(takes.get(row.take) || []), row]);
+  for (const [id, parts] of takes) {
+    const file = wavFile(parts.map((p) => p.data), parts[0].rate);
+    queue(id, file, (file.size - 44) / 2 / parts[0].rate, false);
+  }
+}
+
+// ─── Connection to Petalo ────────────────────────────────────────────────────
+
+let socket = null;
+let canRedo = false;
+
+function showButtons() {
+  const isOnline = socket?.readyState === WebSocket.OPEN;
+  $('record').textContent = current ? 'Stop' : 'Record';
+  $('record').disabled = !current && !isOnline;
+  $('redo').disabled = Boolean(current) || !isOnline || !canRedo;
+  $('denoise').disabled = Boolean(current);
+}
+
+function tell(message) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+function problem(message) {
+  say(message, true);
+  tell({ type: 'error', message });
+}
+
+function connect() {
+  socket = new WebSocket(`wss://${location.host}${base}ws`);
+  let replaced = false;
+  socket.onopen = () => {
+    showButtons();
+    if (!current) say('Connected to Petalo');
+    for (const [id, take] of unsent) if (take.auto) send(id);
+  };
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.replaced) { replaced = true; return; }
+    follow(message.recording);
+    canRedo = message.canRedo;
+    showButtons();
+  };
+  socket.onclose = () => {
+    if (replaced) {
+      if (current) finishTake();
+      closeMic();
+      $('recorder').hidden = true;
+      $('setup').hidden = false;
+      say('Another page is the microphone now.');
+      return;
+    }
+    if (!current) {
+      showButtons();
+      say('Waiting for Petalo. Is it open, and is the phone on the same Wi-Fi?', true);
+    }
+    setTimeout(connect, 1000);
+  };
+}
+
+/** Do what Petalo says: record this take, or nothing. */
+function follow(take) {
+  if (current?.id === take) return;
+  if (current) finishTake();
+  if (!take) return;
+  if (finished.has(take)) {
+    // Stopped while offline, or cut off by a reload of the page.
+    tell({ type: 'stop' });
+    send(take);
+    return;
+  }
+  startTake(take);
+}
+
+$('record').onclick = () => {
+  if (!current) { tell({ type: 'record' }); return; }
+  // Stop here first, so it also works without a connection.
+  finishTake();
+  tell({ type: 'stop' });
+};
+
+$('redo').onclick = () => tell({ type: 'redo' });
+
+$('allow').onclick = async () => {
+  $('allow').disabled = true;
+  try {
+    await openMic();
+    $('setup').hidden = true;
+    $('recorder').hidden = false;
+    $('hint').hidden = false;
+    keepScreenOn();
+    await leftovers;
+    connect();
+  } catch (err) {
+    say(err.name === 'NotAllowedError'
+      ? 'The microphone is blocked. Allow it in the browser: tap the icon left of the address, then Permissions.'
+      : `The microphone did not open: ${err.message}`, true);
+  }
+  $('allow').disabled = false;
+};
+
+$('denoise').checked = localStorage.getItem('denoise') === '1';
+$('denoise').onchange = async () => {
+  localStorage.setItem('denoise', $('denoise').checked ? '1' : '0');
+  await openMic().catch((err) => problem(`The microphone did not open: ${err.message}`));
+};
+
+let screenLock = null;
+async function keepScreenOn() {
+  try { screenLock = await navigator.wakeLock?.request('screen'); } catch { /* battery saver */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !mic) return;
+  if (!screenLock || screenLock.released) keepScreenOn();
+  mic.context.resume();
+});
+window.addEventListener('beforeunload', (event) => { if (current) event.preventDefault(); });
+
+const leftovers = findLeftovers();
+</script>
+</body>
+</html>

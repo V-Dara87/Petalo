@@ -104,14 +104,4 @@ export const SECTIONS_CONFIG = {
     emptyHint: 'No scripts yet. Click + New > Script to create one.',
     subfolderEmptyHint: 'Empty folder — create scripts into it or drop them here.',
   },
-  shared: {
-    key: 'shared',
-    dropKind: 'shared',
-    label: 'Shared Library',
-    title: 'Shared Library',
-    colorClass: 'text-violet',
-    accentColor: '#a78bfa',
-    emptyHint: 'App-wide library — drag a prefab, script or media file here (or use Share) to keep it available across every project.',
-    subfolderEmptyHint: 'Empty folder — drop prefabs, scripts or media here.',
-  },
 };

@@ -387,6 +387,9 @@ export function updateCanvasComponent({
   // Live preview opts in (useCanvasScriptDriver.js). Export keeps the pooled
   // main-thread renderer because it rasterizes the container's canvas itself.
   allowWorker = false,
+  // Export turns this off: it draws each frame once, and the copies would push
+  // the preview's own frames out of the cache.
+  cacheFrames = true,
 }) {
   if (!scriptCode || !container) return;
 
@@ -741,7 +744,7 @@ export function updateCanvasComponent({
     : '') + (cues?.length ? `:c${cueStamp(cues)}` : '');
   // A frame made from footage depends on whatever the video element shows, so
   // it is never cached.
-  const cacheKey = has2dCtx && !scriptUsesFootage(scriptCode)
+  const cacheKey = cacheFrames && has2dCtx && !scriptUsesFootage(scriptCode)
     ? globalFrameCache.generateKey(entityId, scriptId, scriptCode, props, frame, effWidth, effHeight, `${effDuration}:${effStartTime}${refStamp}`)
     : null;
 

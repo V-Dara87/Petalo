@@ -77,7 +77,7 @@ export function useExplorerKeyboardShortcuts({
         if (e.key === 'F2' && selectedItems.size === 1) {
           e.preventDefault();
           const [entry] = resolveSelectionEntries();
-          if (entry && entry.kind !== 'shared') startRename(entry.kind, entry.item);
+          if (entry) startRename(entry.kind, entry.item);
           return;
         }
         // Delete = Delete selected

@@ -9,7 +9,24 @@ import {
   makeSharedPrefabItem,
   makeSharedScriptItem,
   makeSharedMediaItem,
+  getStorageBackend,
 } from '../services/sharedLibraryStorage';
+import { openBackupFolder } from '../services/backupFolder';
+import { backUpLibrary, readLibraryBackup } from '../services/libraryBackup';
+
+/** The saved items; put back from the backup when the database is empty. */
+async function loadItems() {
+  const items = await listSharedItems();
+  if (items.length > 0 || getStorageBackend() !== 'indexeddb') return items;
+  try {
+    const folder = await openBackupFolder();
+    const saved = folder ? await readLibraryBackup(folder) : [];
+    return saved.length > 0 ? await addSharedItems(saved) : items;
+  } catch (err) {
+    console.warn('Could not check the Library backup:', err);
+    return items;
+  }
+}
  
 /**
  * useSharedLibrary — app-wide shared prefab/script/media library state.
@@ -26,7 +43,7 @@ export function useSharedLibrary() {
  
   useEffect(() => {
     let disposed = false;
-    listSharedItems().then((list) => {
+    loadItems().then((list) => {
       if (disposed) return;
       setItems(list);
       setReady(true);
@@ -36,6 +53,17 @@ export function useSharedLibrary() {
     };
   }, []);
  
+  // Keep the backup up to date, one write at a time.
+  const backupRef = useRef(Promise.resolve());
+  useEffect(() => {
+    // Without IndexedDB the list lacks its media; do not back that up.
+    if (!ready || getStorageBackend() !== 'indexeddb') return;
+    backupRef.current = backupRef.current
+      .then(openBackupFolder)
+      .then((folder) => folder && backUpLibrary(items, folder))
+      .catch((err) => console.warn('Could not back up the Library:', err));
+  }, [items, ready]);
+
   const refresh = useCallback(async () => {
     const list = await listSharedItems();
     setItems(list);
@@ -89,7 +117,7 @@ export function useSharedLibrary() {
           : await (await fetch(asset.url)).blob();
         return await addItem(makeSharedMediaItem(asset, blob));
       } catch (err) {
-        console.warn('Could not add media to the Shared Library:', err);
+        console.warn('Could not add media to the Library:', err);
         return null;
       }
     },

@@ -71,7 +71,7 @@ function progressMicrosFromEvent(evt) {
  * @param {string} params.tempDirPath - cache folder to write (and delete) the PCM temp file in
  * @param {(progress: { phase: string, ratio: number }) => void} [params.onProgress]
  * @param {{ aborted: boolean }} [params.signal]
- * @returns {Promise<{ status: 'unsupported' } | { status: 'ready', bytes: Uint8Array, sampleRate: number, peaksPerSecond: number, duration: number, peakCount: number }>}
+ * @returns {Promise<{ status: 'unsupported' } | { status: 'silent' } | { status: 'ready', bytes: Uint8Array, sampleRate: number, peaksPerSecond: number, duration: number, peakCount: number }>}
  */
 export async function generatePeaksForAsset({
   sourcePath,
@@ -104,6 +104,7 @@ export async function generatePeaksForAsset({
   const safeBase = baseName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64);
   const tempPath = joinPath(tempDirPath, `peaks-${safeBase}-${crypto.randomUUID()}.raw`);
 
+  let silent = false;
   try {
     report('decode', 0);
 
@@ -137,7 +138,13 @@ export async function generatePeaksForAsset({
           }
         },
       }
-    );
+    ).catch((err) => {
+      // A screen recording without a sound track: there is nothing to draw, and
+      // trying again (FFmpeg starts take ~1 s) would not change that.
+      if (/does not contain any stream/i.test(String(err?.message || err))) silent = true;
+      else throw err;
+    });
+    if (silent) return { status: 'silent' };
 
     report('decode', 0.7);
 

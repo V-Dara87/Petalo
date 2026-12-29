@@ -62,7 +62,21 @@ test('clicking a clip selects it', async () => {
   assert.equal(selectedEntityId, clip.id);
 });
 
-test('clicking empty lane space clears the selection', async () => {
+/** In the default layout only the top tracks fit, and those are full of clips. */
+async function withLargeTimeline(work) {
+  const toggle = page.locator('.dv-groupview', { has: page.locator('.timeline-canvas-layer') })
+    .locator('button[title*="aximize"], button[title*="estore"]').first();
+  await toggle.click();
+  await page.waitForTimeout(400);
+  try {
+    await work();
+  } finally {
+    await toggle.click();
+    await page.waitForTimeout(400);
+  }
+}
+
+test('clicking empty lane space clears the selection', () => withLargeTimeline(async () => {
   await reset();
   const clip = await timeline.findVisibleClip(page);
   await page.mouse.click(clip.x, clip.y);
@@ -72,9 +86,9 @@ test('clicking empty lane space clears the selection', async () => {
   await page.waitForTimeout(150);
   const { selectedIds } = await timeline.editorState(page, ['selectedIds']);
   assert.deepEqual(selectedIds, []);
-});
+}));
 
-test('a lasso selects several clips, but only on release', async () => {
+test('a lasso selects several clips, but only on release', () => withLargeTimeline(async () => {
   await reset();
   const start = await timeline.findEmptyLanePoint(page);
   const c = await timeline.lanesCenter(page);
@@ -92,7 +106,7 @@ test('a lasso selects several clips, but only on release', async () => {
   await page.waitForTimeout(150);
   const { selectedIds } = await timeline.editorState(page, ['selectedIds']);
   assert.ok(selectedIds.length >= 2, `lasso selected ${selectedIds.length} clip(s)`);
-});
+}));
 
 test('dragging a clip moves it, and undo puts it back', async () => {
   await reset();

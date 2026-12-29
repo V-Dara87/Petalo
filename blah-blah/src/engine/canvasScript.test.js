@@ -127,3 +127,12 @@ test('motionScript fills prop defaults too', () => {
   new S().onUpdate({});
   assert.deepEqual(seen, { speed: 2 });
 });
+test('sounds is a static on the script, with declared defaults filled in', () => {
+  const sounds = ({ props, duration }) => [{ at: duration - props.lead, sound: props.pop }];
+  const Canvas = canvasScript({ props: { lead: { type: 'number', default: 0.5 } }, draw() {}, sounds });
+  const Motion = motionScript({ props: { lead: { type: 'number', default: 2 } }, update() {}, sounds });
+  assert.deepEqual(Canvas.sounds({ duration: 4, props: { pop: 'p' } }), [{ at: 3.5, sound: 'p' }]);
+  assert.deepEqual(Motion.sounds({ duration: 4, props: { pop: 'p' } }), [{ at: 2, sound: 'p' }]);
+  assert.equal(canvasScript({ draw() {} }).sounds, undefined);
+  assert.throws(() => canvasScript({ draw() {}, sound() {} }), /did you mean 'sounds'/);
+});

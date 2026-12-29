@@ -289,6 +289,16 @@ draw.image(props.picture, { x: 0, y: 0, width: 500, pixelated: false });$0`,
 const appear = cue.progress('appear', 0.4, 1);$0`,
   },
   {
+    id: 'script-sounds',
+    label: 'Sounds: place sound effects',
+    hint: 'sounds()',
+    kind: 'snippet',
+    code: `sounds({ props, cue }) {
+  // Heard in the preview and the export. Needs: pop: asset('audio') in props
+  return [{ at: cue('appear', 1), sound: props.pop, volume: 0.6, track: 'SFX' }];
+},$0`,
+  },
+  {
     id: 'audio-react',
     label: 'Canvas: react to sound',
     hint: 'audio.level / beat',

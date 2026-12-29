@@ -34,6 +34,8 @@ tokio = { version = "1", features = ["fs", "io-util", "time"] }
 arboard = "3"
 # Audio engine (ADR 0006): renders Render Plans without the webview.
 petalo-audio = { path = "petalo-audio" }
+# Voice recording from a phone's browser.
+petalo-phone-mic = { path = "petalo-phone-mic" }
 
 # Audio rendering is tight sample loops: unoptimized it is ~5x slower, which
 # made dev-build bounces look slow. Optimize just this crate in dev builds.

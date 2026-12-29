@@ -218,3 +218,14 @@ test('extractScriptPropsSchema statically extracts common prop helper calls', ()
   assert.equal(schema.props.find((p) => p.name === 'clipTarget').type, 'entity');
   assert.equal(schema.props.find((p) => p.name === 'trigger').type, 'button');
 });
+
+test('props of a canvasScript are read like static props', () => {
+  const code = `import { canvasScript } from '@blahblah/sdk';
+export default canvasScript({
+  props: { size: { type: 'number', default: 40, min: 10 }, look: 'warm' },
+  draw({ props }) { const props2 = { a: 1 }; },
+});`;
+  const { found, props } = extractScriptPropsSchema(code);
+  assert.equal(found, true);
+  assert.deepEqual(props.map((p) => [p.name, p.type, p.default]), [['size', 'number', 40], ['look', 'string', 'warm']]);
+});

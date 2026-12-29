@@ -36,6 +36,20 @@ _Avoid_: Mix list, schedule, render job
 The Rust crate `petalo-audio` that decodes, mixes and writes audio from a Render Plan, without the webview.
 _Avoid_: Mixer (that is the UI panel), backend
 
+### Recording
+
+**Phone Mic**:
+A phone used as the input device: its browser records a Take and uploads it to Petalo when the Take is stopped. Not a live stream, and not a Windows microphone other programs can use.
+_Avoid_: Remote mic, wireless mic, streaming
+
+**Take**:
+One recording from start to stop. It becomes one WAV in Media > Recordings and one clip at the time it was started.
+_Avoid_: Session, capture
+
+**Redo Take**:
+Recording again from where the last Take starts. Its clip is replaced; its WAV stays in Media.
+_Avoid_: Retry, overwrite
+
 ### Scripts
 
 **Cue**:
@@ -45,6 +59,10 @@ _Avoid_: Marker, keyframe, chapter, trigger
 **Footage**:
 The picture formed by everything on the tracks below a clip, handed to its script so the script can redraw or distort it.
 _Avoid_: Backdrop, source, background
+
+**Script Sound**:
+A sound effect a script places at a moment of its own clip. It is heard on a mixer track like any audio clip, in the preview and in the export, but is not a clip on the timeline.
+_Avoid_: One-shot, SFX clip, trigger
 
 ### AI editing
 
@@ -79,3 +97,7 @@ _Avoid_: Snapshot, backup, save point
 **Script Catalog**:
 The list of Scripts and Prefabs in the Library, each with a sample image and a short description. An AI agent checks it before writing a new Script.
 _Avoid_: Gallery, index, registry
+
+**Saved item**:
+A Script, media file or Prefab saved from a project so that every project can use it. The Library tab shows Saved items and the Script Catalog as one list.
+_Avoid_: Shared Library, shared item

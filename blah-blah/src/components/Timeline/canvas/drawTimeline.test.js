@@ -261,6 +261,19 @@ test('grid lines and lane backgrounds match the DOM classes they replace', () =>
   assert.ok(locked.strokedWith.includes(theme.laneLockedB));
 });
 
+test('script sounds are ticks on the card, thinned out where they would touch', () => {
+  const scene = buildTimelineScene({ tracks: TRACKS, clips: [clip('a', 1, 4)], pixelsPerSecond: 40 });
+  const ctx = mockContext();
+  drawTimelineScene(ctx, {
+    scene,
+    theme: readTimelineTheme(null),
+    view: { scrollLeft: 0, scrollTop: 0, width: 400, height: 160 },
+    state: { soundMarks: new Map([['a', [0, 1, 1.05, 2, 9]]]) },
+  });
+  const ticks = ctx.filledRects.filter((r) => r.style === '#4ade80').map((r) => r.x);
+  assert.deepEqual(ticks, [40, 80, 120]);
+});
+
 test('the drag target lane is highlighted like .track-lane-row.drag-target', () => {
   const theme = readTimelineTheme(null);
   const scene = buildTimelineScene({

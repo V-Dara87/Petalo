@@ -11,7 +11,6 @@ import { selKey } from '../../components/project/projectPanelConstants';
  * @param {any[]} params.mediaAssets
  * @param {any[]} params.prefabs
  * @param {any[]} params.scripts
- * @param {any[]} params.sharedItems
  * @param {{kind:string,id:string,name:string}|null} params.renaming
  * @param {(kind:string, item:any) => void} params.deleteItem
  * @param {() => void} params.closeCtxMenu - called before bulk-deleting to dismiss any open context menu
@@ -20,7 +19,6 @@ export function useExplorerSelection({
   mediaAssets,
   prefabs,
   scripts,
-  sharedItems,
   renaming,
   deleteItem,
   closeCtxMenu,
@@ -35,7 +33,6 @@ export function useExplorerSelection({
       media: new Map(mediaAssets.map((i) => [i.id, i])),
       prefab: new Map(prefabs.map((i) => [i.id, i])),
       script: new Map(scripts.map((i) => [i.id, i])),
-      shared: new Map(sharedItems.map((i) => [i.id, i])),
     };
     const out = [];
     selectedItems.forEach((key) => {
@@ -44,7 +41,7 @@ export function useExplorerSelection({
       if (item) out.push({ kind, item });
     });
     return out;
-  }, [selectedItems, mediaAssets, prefabs, scripts, sharedItems]);
+  }, [selectedItems, mediaAssets, prefabs, scripts]);
  
   const handleItemClick = useCallback((e, kind, item, filteredItemsInView) => {
     if (renaming && renaming.kind === kind && renaming.id === item.id) return;

@@ -7,18 +7,16 @@
  *
  * `ctx` is expected to be the subset of ProjectPanel's props that carry the
  * per-kind data arrays and handlers (mediaAssets, prefabs, scripts,
- * sharedItems, onRemoveMediaAsset, onMovePrefab, ...). Passing the whole
+ * onRemoveMediaAsset, onMovePrefab, ...). Passing the whole
  * props object works fine.
  *
  * Deliberately NOT included here:
- *  - filteredMedia / filteredPrefabs / filteredScripts / filteredShared —
- *    these have kind-specific extra filters (mediaTypeFilter,
+ *  - filteredMedia / filteredPrefabs / filteredScripts — these have kind-specific extra filters (mediaTypeFilter,
  *    scriptKindFilter) that don't fit a uniform getAllItems() shape without
  *    smuggling filter logic in here too. They stay as local variables in
  *    ProjectPanel.jsx.
- *  - the "share" action (prefab/script/media -> Shared Library; not offered
- *    for shared items) — not a 4-way branch, lives in ProjectPanel's
- *    shareToLibrary.
+ *  - the "share" action (prefab/script/media -> Library) — lives in
+ *    ProjectPanel's shareToLibrary.
  *  - ctxMenu.target.kind values ('empty' | 'folder' | 'multi' | ...) — a
  *    different, unrelated use of the word "kind".
  */
@@ -48,16 +46,6 @@ export const KIND_REGISTRY = {
     // callers must await this and handle rejection themselves.
     renameFn: async (id, name, ctx) => { await ctx.onRenameScript?.(id, name); },
   },
-  shared: {
-    label: 'Shared Library',
-    getAllItems: (ctx) => ctx.sharedItems,
-    deleteFn: (id, ctx) => ctx.onRemoveSharedItem?.(id),
-    moveFn: (id, folderName, ctx) => ctx.onMoveSharedItem?.(id, folderName),
-    // Renaming shared items is not supported today (no onRenameSharedItem
-    // prop exists). Left explicit as null rather than silently no-op'ing,
-    // so callers can branch on it (see Step 4+ commitRename wiring).
-    renameFn: null,
-  },
 };
  
-export const KIND_ORDER = ['shared', 'prefab', 'media', 'script'];
+export const KIND_ORDER = ['prefab', 'media', 'script'];

@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { SECTIONS_CONFIG, isSameLocation } from './projectPanelConstants';
 
-const SECTION_KEYS = ['media', 'prefabs', 'scripts', 'shared'];
+const SECTION_KEYS = ['media', 'prefabs', 'scripts'];
 
 export const ExplorerNavPane = memo(function ExplorerNavPane({
   width,

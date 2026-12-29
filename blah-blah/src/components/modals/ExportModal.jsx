@@ -23,7 +23,9 @@ import { isTauri } from '../../services/tauriFsAdapter';
 import { failedInsertTrackNames, isFxChainActive } from '../../utils/fxChain';
 import { bounceTracksForExport, mixTrackFxBounces } from '../../services/trackFxBounce';
 import { renderExportAudio } from '../../services/exportAudio';
+import { withScriptSounds } from '../../engine/scriptSounds';
 import { measureLoudness, computeNormalizationGainDb, DEFAULT_LOUDNESS_TARGET_LUFS } from '../../services/loudness';
+import { encodeWavFloat32 } from '../../utils/wavEncoder';
 import { openExportFileStream } from '../../services/exportFileStream';
 import {
   drawExportFrame,
@@ -329,6 +331,10 @@ export function ExportModal({
     // Desktop: the export's audio, rendered in Rust (see step 1b).
     let audioWavPath = null;
     let audioGainDb = 0;
+    let audioJob = null;
+    // Set when this run is over: audio work still in progress then stops
+    // touching the window, which may already show the next export.
+    let ended = false;
     if (isTauri()) {
       try {
         const { save } = await import('@tauri-apps/plugin-dialog');
@@ -392,7 +398,7 @@ export function ExportModal({
     // Set when writing the muxed file straight to disk (Tauri); stays null in
     // the browser, where the output is buffered and downloaded as a Blob.
     let streamedFile = null;
-    setAudioStatus('mixing');
+    setAudioStatus('idle');
  
     try {
       if (typeof VideoEncoder === 'undefined') {
@@ -429,125 +435,151 @@ export function ExportModal({
         );
       }
  
-      // 1b. Mix every AudioSource / audible VideoRenderer down into one
-      // deterministic buffer before the frame loop starts. Doing this
-      // up front (rather than interleaved with per-frame video work) keeps
-      // the mixdown itself a single pure render over the whole export
-      // window, same "explicit time range in, one buffer out" contract as
-      // computeActiveEntitiesAtTime is for a single frame. Decode/encode
-      // failures degrade to a silent export rather than aborting it — a
+      // 1b. Audio, one render over the whole export range. Decode/encode
+      // failures degrade to a silent export rather than aborting it: a
       // broken audio source shouldn't block getting the video.
-      profile.begin('audio');
-      // 1b. Audio. VST Inserts are bounced first (a cached Wet Bounce is
+      // VST Inserts are bounced first (a cached Wet Bounce is
       // reused); a track whose bounce succeeded plays that file instead of
       // its dry clips. Desktop: the whole range is then mixed in Rust to a
       // WAV next to the output (ADR 0006) and FFmpeg muxes it with the
       // video, so no audio is decoded or held in the webview. Browser, or a
       // clip with no file on disk: the Web Audio mixdown below.
+      // On the desktop this runs WHILE the frames render (Rust and the plugin
+      // host do the work), so only the longer of the two costs time.
       let mixedAudioBuffer = null;
+      // The clips plus the sounds scripts declare in sounds().
+      const audibleClips = withScriptSounds({ entities: clips, tracks, scripts, mediaAssets });
       const hasWebCodecsAudio = typeof AudioEncoder !== 'undefined';
-      const canRenderAudioInRust = Boolean(isTauri() && savePath && ffmpegAvailable);
+      // Asked here too: the window's own check may still be running when Start
+      // is pressed, and without FFmpeg the audio takes the slow path.
+      const hasFfmpeg = ffmpegAvailable || (isTauri() && await isFfmpegAvailable().catch(() => false));
+      const canRenderAudioInRust = Boolean(isTauri() && savePath && hasFfmpeg);
       const transitionAudioWindows = getTransitionAudioWindows({ entities: clips, tracks });
       const fxTracks = (tracks || []).filter(isFxChainActive);
-      let fxBounces = [];
-      if (fxTracks.length > 0 && projectFolderHandle && isTauri()) {
-        try {
-          const fxResult = await bounceTracksForExport({
-            tracks,
-            entities: clips,
-            mediaAssets,
-            projectFolderHandle,
-            sampleRate: AUDIO_SAMPLE_RATE,
-            onProgress: ({ track, index, total, phase, progress }) => {
-              const plugins = (track.fx || []).filter((slot) => !slot.bypass).map((slot) => slot.name).filter(Boolean).join(' → ');
-              const step = phase === 'plugins' ? `${plugins || 'Insert Chain'}` : 'preparing audio';
-              const count = total > 1 ? ` (${index + 1}/${total})` : '';
-              setAudioDetail(`${track.name}: ${step} ${Math.round((Number(progress) || 0) * 100)}%${count}`);
-            },
-          });
-          fxBounces = fxResult.bounces;
-          // A failed Insert Chain is never silently skipped: list every
-          // affected track and let the author decide before any audio is
-          // written.
-          const failedNames = failedInsertTrackNames(tracks, fxResult.failedTrackIds);
-          if (failedNames.length > 0) {
-            const proceed = await askAboutFailedInserts(failedNames);
-            if (!proceed) {
-              abortRef.current = true;
-              setIsExporting(false);
-              return;
-            }
-          }
-        } catch (fxError) {
-          console.warn('Export audio: FX bounce failed, using dry tracks:', fxError);
-        }
-      }
-
-      if (canRenderAudioInRust) {
-        try {
-          const rendered = await renderExportAudio({
-            entities: clips,
-            tracks,
-            mediaAssets,
-            exportStartTime,
-            exportDuration,
-            sampleRate: AUDIO_SAMPLE_RATE,
-            bounces: fxBounces,
-          });
-          if (rendered) {
-            audioWavPath = rendered.path;
-            profile.note('audioRender', rendered.report);
-            if (normalizeLoudness) {
-              try {
-                setAudioDetail('measuring loudness');
-                const loudness = await measureLoudness(audioWavPath);
-                audioGainDb = computeNormalizationGainDb({ ...loudness, targetLufs: DEFAULT_LOUDNESS_TARGET_LUFS });
-                profile.note('loudness', { ...loudness, gainDb: audioGainDb });
-              } catch (loudErr) {
-                console.warn('Export audio: loudness measurement failed, keeping the mix as is:', loudErr);
+      const showAudioDetail = (text) => { if (!ended) setAudioDetail(text); };
+      const prepareAudio = async () => {
+        let fxBounces = [];
+        if (fxTracks.length > 0 && projectFolderHandle && isTauri()) {
+          try {
+            const fxResult = await bounceTracksForExport({
+              tracks,
+              entities: audibleClips,
+              mediaAssets,
+              projectFolderHandle,
+              sampleRate: AUDIO_SAMPLE_RATE,
+              onProgress: ({ track, index, total, phase, progress }) => {
+                const plugins = (track.fx || []).filter((slot) => !slot.bypass).map((slot) => slot.name).filter(Boolean).join(' → ');
+                const step = phase === 'plugins' ? `${plugins || 'Insert Chain'}` : 'preparing audio';
+                const count = total > 1 ? ` (${index + 1}/${total})` : '';
+                showAudioDetail(`${track.name}: ${step} ${Math.round((Number(progress) || 0) * 100)}%${count}`);
+              },
+            });
+            fxBounces = fxResult.bounces;
+            // A failed Insert Chain is never silently skipped: list every
+            // affected track and let the author decide before any audio is
+            // written.
+            const failedNames = failedInsertTrackNames(tracks, fxResult.failedTrackIds);
+            if (failedNames.length > 0 && !ended) {
+              const proceed = await askAboutFailedInserts(failedNames);
+              if (!proceed) {
+                if (!ended) abortRef.current = true;
+                return;
               }
             }
+          } catch (fxError) {
+            console.warn('Export audio: FX bounce failed, using dry tracks:', fxError);
           }
-        } catch (err) {
-          console.warn('Export audio: Rust render failed, mixing in the webview instead:', err);
         }
-      }
 
-      if (!audioWavPath && hasWebCodecsAudio) {
-        try {
-          const skipTrackIds = fxBounces.length > 0 ? new Set(fxBounces.map((bounce) => bounce.trackId)) : null;
-          mixedAudioBuffer = await mixdownAudio({
-            entities: clips,
-            exportStartTime,
-            exportDuration,
-            sampleRate: AUDIO_SAMPLE_RATE,
-            tracks,
-            transitionAudioWindows,
-            mediaAssets,
-            skipTrackIds,
-          });
-          if (fxBounces.length > 0) {
-            mixedAudioBuffer = await mixTrackFxBounces({
-              baseBuffer: mixedAudioBuffer,
-              bounces: fxBounces,
+        if (canRenderAudioInRust) {
+          try {
+            const rendered = await renderExportAudio({
+              entities: audibleClips,
               tracks,
+              mediaAssets,
               exportStartTime,
               exportDuration,
               sampleRate: AUDIO_SAMPLE_RATE,
+              bounces: fxBounces,
             });
+            if (rendered) {
+              audioWavPath = rendered.path;
+              profile.note('audioRender', rendered.report);
+              if (normalizeLoudness) {
+                try {
+                  showAudioDetail('measuring loudness');
+                  const loudness = await measureLoudness(audioWavPath);
+                  audioGainDb = computeNormalizationGainDb({ ...loudness, targetLufs: DEFAULT_LOUDNESS_TARGET_LUFS });
+                  profile.note('loudness', { ...loudness, gainDb: audioGainDb });
+                } catch (loudErr) {
+                  console.warn('Export audio: loudness measurement failed, keeping the mix as is:', loudErr);
+                }
+              }
+            }
+          } catch (err) {
+            console.warn('Export audio: Rust render failed, mixing in the webview instead:', err);
           }
-        } catch (err) {
-          console.warn('Export audio: mixdown failed, exporting video only:', err);
+        }
+
+        if (!audioWavPath && hasWebCodecsAudio) {
+          try {
+            const skipTrackIds = fxBounces.length > 0 ? new Set(fxBounces.map((bounce) => bounce.trackId)) : null;
+            mixedAudioBuffer = await mixdownAudio({
+              entities: audibleClips,
+              exportStartTime,
+              exportDuration,
+              sampleRate: AUDIO_SAMPLE_RATE,
+              tracks,
+              transitionAudioWindows,
+              mediaAssets,
+              skipTrackIds,
+            });
+            if (fxBounces.length > 0) {
+              mixedAudioBuffer = await mixTrackFxBounces({
+                baseBuffer: mixedAudioBuffer,
+                bounces: fxBounces,
+                tracks,
+                exportStartTime,
+                exportDuration,
+                sampleRate: AUDIO_SAMPLE_RATE,
+              });
+            }
+          } catch (err) {
+            console.warn('Export audio: mixdown failed, exporting video only:', err);
+            mixedAudioBuffer = null;
+          }
+        } else if (!audioWavPath) {
+          console.warn('Export audio: this browser does not support WebCodecs AudioEncoder — exporting video only.');
+        }
+        if (canRenderAudioInRust && mixedAudioBuffer) {
+          // The muxer was set up without audio: hand the mix to FFmpeg as well.
+          try {
+            const { writeFile } = await import('@tauri-apps/plugin-fs');
+            const channels = Array.from({ length: mixedAudioBuffer.numberOfChannels }, (_, c) => mixedAudioBuffer.getChannelData(c));
+            const wavPath = `${savePath}.audio.wav`;
+            await writeFile(wavPath, new Uint8Array(encodeWavFloat32(channels, AUDIO_SAMPLE_RATE)));
+            audioWavPath = wavPath;
+          } catch (err) {
+            console.warn('Export audio: could not save the mix, exporting video only:', err);
+          }
           mixedAudioBuffer = null;
         }
-      } else if (!audioWavPath) {
-        console.warn('Export audio: this browser does not support WebCodecs AudioEncoder — exporting video only.');
+        showAudioDetail(null);
+        if (!ended) setAudioStatus(audioWavPath || mixedAudioBuffer ? 'mixed' : 'silent');
+      };
+
+      const audioStartedAt = performance.now();
+      audioJob = prepareAudio()
+        .catch((err) => console.warn('Export audio: failed, exporting video only:', err))
+        .finally(() => profile.note('audioMs', Math.round(performance.now() - audioStartedAt)));
+      if (!canRenderAudioInRust) {
+        profile.begin('audio');
+        setAudioStatus('mixing');
+        await audioJob;
       }
-      setAudioDetail(null);
-      setAudioStatus(audioWavPath || mixedAudioBuffer ? 'mixed' : 'silent');
       // The WAV is muxed by FFmpeg after the frame loop, so the frames go to
       // an intermediate file for the WebCodecs engine too.
-      if (audioWavPath && !tempIntermediatePath) {
+      if (canRenderAudioInRust && !tempIntermediatePath) {
         tempIntermediatePath = `${savePath}.intermediate.mp4`;
       }
  
@@ -793,6 +825,13 @@ export function ExportModal({
       await videoEncoder.flush();
       videoEncoder.close();
       if (encoderError) throw encoderError;
+
+      if (canRenderAudioInRust) {
+        profile.begin('audioWait');
+        setExportPhase('audio');
+        await audioJob;
+        if (abortRef.current) return;
+      }
  
       // 4. Encode the mixed-down audio (if any) into the same muxer, after
       // the video track is fully flushed. Order relative to the muxer
@@ -898,6 +937,8 @@ export function ExportModal({
         // already closed
       }
     } finally {
+      ended = true;
+      if (fxDryResolveRef.current) answerFailedInserts(false);
       // A stream still open here means the export threw before it finished:
       // flush what we can, close the handle and remove the partial file. A
       // completed export has already nulled this out, so the finished output
@@ -906,8 +947,8 @@ export function ExportModal({
         await streamedFile.abort();
         streamedFile = null;
       }
-      for (const tempPath of [tempIntermediatePath, audioWavPath]) {
-        if (!tempPath) continue;
+      const removeTemp = async (tempPath) => {
+        if (!tempPath) return;
         try {
           const { exists, remove } = await import('@tauri-apps/plugin-fs');
           if (await exists(tempPath)) {
@@ -916,7 +957,11 @@ export function ExportModal({
         } catch {
           // ignore cleanup errors
         }
-      }
+      };
+      await removeTemp(tempIntermediatePath);
+      // After a cancel the audio may still be rendering: not worth waiting for.
+      audioJob?.then(() => removeTemp(audioWavPath));
+      setAudioDetail(null);
       videoFrameProvider.disposeAll();
       canvasContainers.disposeAll();
       setIsExporting(false);
@@ -1065,6 +1110,8 @@ export function ExportModal({
                 <span className="render-status-sub">
                   {audioStatus === 'mixing'
                     ? (audioDetail ? `Processing Inserts — ${audioDetail}` : 'Mixing audio…')
+                    : exportPhase === 'audio'
+                    ? `Finishing the audio…${audioDetail ? ` ${audioDetail}` : ''}`
                     : exportPhase === 'muxing'
                     ? 'Adding audio…'
                     : exportPhase === 'ffmpeg'

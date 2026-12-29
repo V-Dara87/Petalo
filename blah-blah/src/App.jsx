@@ -45,6 +45,7 @@ import { INITIAL_TRACKS, DEFAULT_RESOLUTION } from './types';
 import { loadKeybindSettings } from './services/keybindSettings';
 import { loadAudioSettings } from './services/audioSettings';
 import { useTrackFx } from './hooks/useTrackFx';
+import { useScriptSounds } from './hooks/useScriptSounds';
 import { precompileAllProjectScripts } from './engine/scriptRunner';
 import { isTauri } from './services/tauriFsAdapter';
 import { WindowControls } from './components/shell/WindowControls';
@@ -193,6 +194,11 @@ export function App() {
   const [isScriptDocsOpen, setIsScriptDocsOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsTabId, setSettingsTabId] = useState(null); // tab to open on, once
+  const showAudioSettings = useCallback(() => {
+    setSettingsTabId('audio');
+    setIsSettingsOpen(true);
+  }, []);
   const handleOpenPackageManager = useCallback((category = 'all') => {
     openOrFocusPanel('packageManager', 'Package Manager');
     window.dispatchEvent(new CustomEvent('blahblah:package-manager-tab', { detail: { category } }));
@@ -261,7 +267,7 @@ export function App() {
     onReconcileAssetUrl: (oldUrl, newUrl) => reconcileAssetUrlRef.current?.(oldUrl, newUrl),
   });
  
-  // App-wide Shared Library — prefabs/scripts that persist OUTSIDE any
+  // The Library's saved items — prefabs/scripts that persist OUTSIDE any
   // single project folder (IndexedDB/localStorage) so they're available in
   // every project. Undo-independent by nature (not part of the document).
   const sharedLibrary = useSharedLibrary();
@@ -318,9 +324,11 @@ export function App() {
     window.addEventListener('blahblah:audio-settings-changed', onChange);
     return () => window.removeEventListener('blahblah:audio-settings-changed', onChange);
   }, []);
+  // Insert Chains also process the sounds scripts place on their track.
+  const audibleEntities = useScriptSounds({ entities, tracks, scripts, mediaAssets });
   useTrackFx({
     tracks,
-    entities,
+    entities: audibleEntities,
     mediaAssets,
     projectFolderHandle,
     vstEnabled,
@@ -362,6 +370,8 @@ export function App() {
     recordingTrackId,
     recordingStartTime,
     handleToggleRecordTrack,
+    canRedoTake,
+    handleRedoTake,
     handleAudioSettingsChanged,
   } = useAudioRecording({
     playbackStoreRef,
@@ -369,6 +379,11 @@ export function App() {
     mediaAssets,
     handleAddMediaAsset,
     handleAddMediaToTimeline,
+    handleDeleteEntity,
+    tracks,
+    setTracks,
+    entities,
+    onMicProblem: showAudioSettings,
   });
  
   // useCallback so the stable half of the editor context (see the context
@@ -428,8 +443,7 @@ export function App() {
     handleShareMedia,
     handleRemoveSharedItem,
     handleMoveSharedItem,
-    handleImportSharedItem,
-    ensureSharedScriptInProject,
+    ensureSharedItemInProject,
     handleUpdateScriptFromLibrary,
     handleExportSharedLibrary,
     handleImportSharedLibrary,
@@ -441,8 +455,8 @@ export function App() {
     handleCreateScript,
     handleSaveScript,
     handleSetScriptOrigin,
-    onOpenScriptEditor: handleOpenScriptEditor,
     onAddMediaAsset: handleAddMediaAsset,
+    mediaAssets,
   });
  
   const {
@@ -471,13 +485,21 @@ export function App() {
     getPlaybackTime,
   });
  
-  // Timeline drop entry point. Project-panel cards drag as media / prefab /
-  // script, but a Shared Library card drags as itemType 'shared' (with the
-  // library item as itemData) — which the placement handlers don't know, so
-  // dropping a shared script on the timeline silently did nothing. A shared
-  // script is imported into the project first (reusing a same-named one),
-  // then placed like any project script. Scripts only: shared prefabs/media
-  // still need "Import to project" first.
+  // A Library card carries an item that may not be in this project yet, and
+  // the timeline can only use what is: copy it in first (reusing a same-named
+  // one), then place it like any project item.
+  const copyFromLibrary = useCallback(async (dragged) => {
+    // A drag payload is JSON, which loses a media file's bytes.
+    const sharedItem = sharedLibrary.items.find((i) => i.id === dragged?.id) || dragged;
+    try {
+      return await ensureSharedItemInProject(sharedItem);
+    } catch (err) {
+      console.error('Could not copy from the Library:', err);
+      window.alert(`Could not copy "${sharedItem?.name}" from the Library: ${err?.message || err}`);
+      return null;
+    }
+  }, [sharedLibrary.items, ensureSharedItemInProject]);
+
   const handleDropItemOnTrackAnySource = useCallback(async (drop) => {
     const place = isPrefabMode
       ? prefabEntityActions.handleDropItemOnTrack
@@ -486,18 +508,11 @@ export function App() {
       place(drop);
       return;
     }
-    const sharedItem = drop.itemData;
-    if (sharedItem?.type !== 'script') return;
-    try {
-      const script = await ensureSharedScriptInProject(sharedItem);
-      // Hand the script object itself over: the project's `scripts` state may
-      // not have flushed yet, and the placement handler falls back to it.
-      if (script) place({ ...drop, itemType: 'script', itemId: script.id, itemData: script });
-    } catch (err) {
-      console.error('Could not add the shared script to the timeline:', err);
-      window.alert(`Could not add the shared script: ${err?.message || err}`);
-    }
-  }, [isPrefabMode, prefabEntityActions, handleDropItemOnTrack, ensureSharedScriptInProject]);
+    const copied = await copyFromLibrary(drop.itemData);
+    // Hand the object itself over: the project's own lists may not have
+    // flushed yet, and the placement handler falls back to it.
+    if (copied) place({ ...drop, itemType: copied.itemType, itemId: copied.item.id, itemData: copied.item });
+  }, [isPrefabMode, prefabEntityActions, handleDropItemOnTrack, copyFromLibrary]);
  
   // Calculate timeline duration based on entity placements
   // BUG FIX -- this used to return a fabricated `30` when there were no
@@ -731,6 +746,7 @@ export function App() {
     setSelectedKeyId,
     setSelectedIds,
     onToggleRecordTrack: handleToggleRecordTrack,
+    onRedoTake: handleRedoTake,
     onAddMediaAsset: handleAddMediaAsset,
     onRemoveMediaAsset: handleRemoveMediaAsset,
     onMoveMediaAsset: handleMoveMediaAsset,
@@ -753,13 +769,13 @@ export function App() {
     handleCutSilence: isPrefabMode ? prefabEntityActions.handleCutSilence : handleCutSilence,
     setSilenceTarget,
     setSilencePreviewCuts: setSilencePreview,
-    // App-wide Shared Library (project-panel "shared" folder)
+    // The Library tab (saved items)
     onSharePrefab: handleSharePrefab,
     onShareScript: handleShareScript,
     onShareMedia: handleShareMedia,
     onRemoveSharedItem: handleRemoveSharedItem,
     onMoveSharedItem: handleMoveSharedItem,
-    onImportSharedItem: handleImportSharedItem,
+    onImportSharedItem: copyFromLibrary,
     onUpdateScriptFromLibrary: handleUpdateScriptFromLibrary,
     onExportSharedLibrary: handleExportSharedLibrary,
     onImportSharedLibrary: handleImportSharedLibrary,
@@ -776,7 +792,7 @@ export function App() {
     handleDropItemOnTrackAnySource, handleAttachScriptToEntity,
     handleEnterPrefabMode, handleExitPrefabMode, handleSaveCurrentPrefab,
     handleSyncPrefabToSceneInstances, handleDetachPrefab, handleRevertToPrefab, handleApplyToPrefab,
-    setSelectedKeyId, setSelectedIds, handleToggleRecordTrack,
+    setSelectedKeyId, setSelectedIds, handleToggleRecordTrack, handleRedoTake,
     handleAddMediaAsset, handleRemoveMediaAsset, handleMoveMediaAsset, handleReplaceMediaAsset,
     handleMovePrefab, handleMoveScript, handleRemovePrefab, handleRenamePrefab,
     handleCreateScript, handleRemoveScript, handleRenameScript, handleRenameMediaAsset,
@@ -784,7 +800,7 @@ export function App() {
     handleSplitVideoAndAudio, handleOpenSilenceRemover, handleOpenSilenceRemoverForTrack,
     handleCutSilence, setSilenceTarget,
     handleSharePrefab, handleShareScript, handleShareMedia, handleRemoveSharedItem,
-    handleMoveSharedItem, handleImportSharedItem, handleUpdateScriptFromLibrary,
+    handleMoveSharedItem, copyFromLibrary, handleUpdateScriptFromLibrary,
     handleExportSharedLibrary, handleImportSharedLibrary,
     setExportRange, setDockApi, setResetLayout, focusDockPanel, handleOpenPackageManager,
   ]);
@@ -810,8 +826,9 @@ export function App() {
     selectedIds,
     recordingTrackId,
     recordingStartTime,
+    canRedoTake,
     silenceTarget,
-    // App-wide Shared Library (project-panel "shared" folder)
+    // The Library tab (saved items)
     sharedLibraryItems: sharedLibrary.items,
     exportRange,
   }), [
@@ -819,7 +836,7 @@ export function App() {
     activeDuration, selectedEntityId, snappingEnabled, resolution, projectState.fps,
     autoKeyEnabled, editorSettings, isPrefabMode, editingPrefab, isPrefabSaved,
     isPrefabSynced, canUndo, canRedo, selectedKeyId, selectedIds, recordingTrackId,
-    recordingStartTime, silenceTarget,
+    recordingStartTime, canRedoTake, silenceTarget,
     sharedLibrary.items, exportRange,
   ]);
 
@@ -1077,7 +1094,8 @@ export function App() {
  
       <SettingsModal
         isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
+        openTabId={settingsTabId}
+        onClose={() => { setIsSettingsOpen(false); setSettingsTabId(null); }}
         onSettingsChanged={handleAudioSettingsChanged}
         resolution={resolution}
         onResolutionChange={setResolution}

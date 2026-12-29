@@ -16,7 +16,7 @@
  * library explicitly warns that ignoring `position` produces broken output.
  * Chunks arrive in order in every mode this app uses, but seeking to
  * `position` before each write makes the writer correct even if that ever
- * changes, and costs one cheap syscall per chunk. Writes are serialized
+ * changes. Writes are serialized
  * through a promise chain, since `onData` is synchronous and `FileHandle.write`
  * is not — otherwise two chunks could interleave and corrupt the file.
  *
@@ -28,8 +28,8 @@ import { joinPath, removeFileIfExists } from './tauriFsAdapter.js';
 
 // Contiguous muxer output is gathered up to this size before one seek+write.
 // The muxer emits one small chunk per encoded frame (~20-60 KB at 1080p), and
-// two IPC calls per chunk made writing a 1-minute export take ~10 s.
-const WRITE_BATCH_BYTES = 512 * 1024;
+// one IPC call per chunk made writing a 1-minute export take ~10 s.
+const WRITE_BATCH_BYTES = 1024 * 1024;
  
 /**
  * Open `filePath` for streamed writing and return an mp4-muxer-compatible
@@ -55,6 +55,7 @@ export async function openExportFileStream(filePath) {
   /** Serializes writes; a rejection here poisons the chain so later writes are skipped. */
   let chain = Promise.resolve();
   let written = 0;
+  let fileEnd = 0; // bytes on disk so far
  
   const enqueue = (operation) => {
     const next = chain.then(operation);
@@ -83,11 +84,18 @@ export async function openExportFileStream(filePath) {
           offset += part.byteLength;
         }
       }
-      // Tauri's FileHandle.seek(offset, whence) REQUIRES `whence` — without it
-      // the call fails with "missing required key whence" and the whole
-      // export aborts. Start = `position` is an absolute offset in the file.
-      await handle.seek(position, fs.SeekMode.Start);
-      await handle.write(bytes);
+      if (position === fileEnd) {
+        // Nearly every write continues the file. writeFile sends the bytes as
+        // they are; FileHandle.write turns them into a JSON list of numbers,
+        // which took ~10x longer (14 s for a 20 MB export).
+        await fs.writeFile(filePath, bytes, { append: true });
+      } else {
+        // The muxer patching a few header bytes. Tauri's FileHandle.seek
+        // REQUIRES `whence`: without it the call fails and the export aborts.
+        await handle.seek(position, fs.SeekMode.Start);
+        await handle.write(bytes);
+      }
+      fileEnd = Math.max(fileEnd, position + size);
       written += size;
     });
   };

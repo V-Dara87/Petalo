@@ -385,7 +385,7 @@ export async function installPresetToProject(packageId, onCreateScript) {
  * - 'qwen3-asr' engine (category 'asr-model-khmer') -> Hugging Face snapshot into the
  *   app data dir, fetched by the bundled Python helper (no PyTorch here)
  * - 'script-library' / 'npm-library' -> esm.sh fetch & IndexedDB moduleCache pre-cache
- * - 'component-pack' -> Shared Library import for cross-project reuse
+ * - 'component-pack' -> Library import for cross-project reuse
  *
  * @param {string} packageId
  * @param {object} [options]
@@ -423,7 +423,7 @@ export async function downloadPackage(packageId, { onProgress } = {}) {
     return { id: pkg.id, sizeBytes: pkg.sizeBytes };
   }
 
-  // Case 2: component-pack (Preset script added to Shared Library)
+  // Case 2: component-pack (Preset script added to Library)
   if (pkg.category === 'component-pack' || pkg.packageType === 'component-pack') {
     onProgress?.({ bytesDownloaded: 0, totalBytes: pkg.sizeBytes, percent: 20 });
     const { addSharedItem, makeSharedScriptItem } = await import('./sharedLibraryStorage.js');

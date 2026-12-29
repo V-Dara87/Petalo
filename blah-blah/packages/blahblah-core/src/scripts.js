@@ -319,7 +319,7 @@ export async function loadScriptSchema(dir, name) {
 }
 
 /**
- * Reads `static props = { ... }` as DATA (the script is never executed).
+ * Reads `static props = { ... }` (or a canvasScript's `props: { ... }`) as DATA (the script is never executed).
  * Entries the reader cannot understand statically (helper calls, spreads)
  * come back with type "unknown" and `partial: true`.
  */
@@ -327,7 +327,9 @@ export function extractScriptPropsSchema(code) {
   const empty = { found: false, partial: false, props: [] };
   if (typeof code !== 'string') return empty;
 
-  const match = /static\s+props\s*=\s*\{/.exec(code);
+  // Class style, else `props: {` inside canvasScript({…}) / motionScript({…}).
+  const match = /static\s+props\s*=\s*\{/.exec(code)
+    || /\b(?:canvasScript|motionScript)\s*\([\s\S]*?\bprops\s*:\s*\{/.exec(code);
   if (!match) return empty;
 
   const open = match.index + match[0].length - 1;

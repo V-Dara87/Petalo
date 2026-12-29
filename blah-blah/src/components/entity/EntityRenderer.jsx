@@ -12,6 +12,7 @@ import { EntityErrorBoundary } from './EntityErrorBoundary';
 import { usePreviewViewport } from '../../hooks/usePreviewViewport';
 import { useGizmoDrag } from '../../hooks/useGizmoDrag';
 import { useMediaSync } from '../../hooks/useMediaSync';
+import { useScriptSounds } from '../../hooks/useScriptSounds';
 import { useCanvasScriptDriver } from '../../hooks/useCanvasScriptDriver';
 import { VideoLayer } from '../preview/VideoLayer';
 import { findUpcomingMedia } from '../../engine/upcomingMedia';
@@ -258,19 +259,27 @@ export function EntityRenderer({
   // Only while PLAYING: that is when a cut can flash. Paused (editing, dragging
   // clips) it would mount/unload <video> elements every time a dragged clip
   // crosses the look-ahead window, which makes dragging heavy.
+  // Sounds that scripts declare in sounds(): audio clips that exist only here.
+  const audibleEntities = useScriptSounds({ entities, tracks, scripts, mediaAssets });
+  const scriptSounds = useMemo(() => audibleEntities.filter((e) => e.isScriptSound), [audibleEntities]);
+  const audibleItems = useMemo(() => {
+    const live = scriptSounds.filter((e) => currentTime >= e.startTime && currentTime < e.startTime + e.duration);
+    return live.length > 0 ? [...computedEntities, ...live.map((entity) => ({ entity, transform: null }))] : computedEntities;
+  }, [scriptSounds, computedEntities, currentTime]);
+
   const upcomingMedia = useMemo(
     () => (isPlaying
-      ? findUpcomingMedia({ entities, tracks, time: currentTime, activeIds: new Set(computedEntities.map(({ entity }) => entity.id)) })
+      ? findUpcomingMedia({ entities: audibleEntities, tracks, time: currentTime, activeIds: new Set(computedEntities.map(({ entity }) => entity.id)) })
       : NO_UPCOMING_MEDIA),
-    [isPlaying, entities, tracks, currentTime, computedEntities]
+    [isPlaying, audibleEntities, tracks, currentTime, computedEntities]
   );
 
   const { videoRefs, audioRefs } = useMediaSync({
-    entities,
+    entities: audibleEntities,
     upcomingVideoItems: upcomingMedia.video,
     upcomingAudioEntities: upcomingMedia.audio,
     activeVideoItems,
-    computedEntities,
+    computedEntities: audibleItems,
     currentTime,
     isPlaying,
     tracks,

@@ -1234,6 +1234,7 @@ export function useEntityActions({
     });
     setEntities((prev) => [...prev, newGO]);
     setSelectedEntityId(newGO.id);
+    return newGO.id;
   };
  
   // Explicitly split an existing video clip into Video and Audio clips (with Audio as child)
@@ -1305,7 +1306,7 @@ export function useEntityActions({
   // flat clips on the target track.
   const handleDropItemOnTrack = ({ itemType, itemId, itemData, targetTrackId, startTime }) => {
     if (itemType === 'prefab') {
-      const prefab = prefabs.find(p => p.id === itemId);
+      const prefab = prefabs.find(p => p.id === itemId) || itemData;
       if (prefab) handleAddPrefabToTimeline(prefab, targetTrackId, startTime);
     } else if (itemType === 'media') {
       const asset = mediaAssets.find(m => m.id === itemId) || itemData;

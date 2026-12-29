@@ -261,6 +261,7 @@ export function useAiBridgeListener({
                 duration,
                 entities: latestStateRef.current.entities,
                 tracks: latestStateRef.current.tracks,
+                scripts: latestStateRef.current.scripts,
                 mediaAssets: latestStateRef.current.mediaAssets,
               });
               await writeBridgeResult(projectDir, cmd.id, {

@@ -22,6 +22,7 @@ import './settings-modal.css';
  */
 export function SettingsModal({
   isOpen,
+  openTabId = null,
   onClose,
   onSettingsChanged,
   resolution,
@@ -47,6 +48,11 @@ export function SettingsModal({
   useEffect(() => {
     if (isOpen) setQuery('');
   }, [isOpen]);
+
+  // Something in the editor sent the person to one tab (e.g. a missing mic).
+  useEffect(() => {
+    if (isOpen && openTabId) setActiveTabId(openTabId);
+  }, [isOpen, openTabId]);
  
   const groups = useMemo(() => groupSettingsTabs(query), [query]);
   const activeTab = getSettingsTab(activeTabId) || getSettingsTab(DEFAULT_SETTINGS_TAB_ID);

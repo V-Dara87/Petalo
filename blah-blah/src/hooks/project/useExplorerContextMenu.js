@@ -37,7 +37,7 @@ import { openProjectInExplorer, revealPathInExplorer } from '../../services/ideL
  * @param {(item:any) => void} params.onAddPrefabToTimeline
  * @param {(item:any) => void} params.onReplaceMediaAsset
  * @param {(kind:'prefab'|'script'|'media', item:any) => any} params.onShareToLibrary
- *   Copies one project item into the app-wide Shared Library.
+ *   Copies one project item into the Library.
  * @param {{path?:string}|null} params.projectFolderHandle - project root (Tauri handles carry `.path`)
  */
 export function useExplorerContextMenu({
@@ -127,8 +127,7 @@ export function useExplorerContextMenu({
     });
   }, [currentLocation]);
  
-  // Sections that actually live on disk under the project root. The Shared
-  // Library is browser storage (see sharedLibraryStorage.js) — no path.
+  // The sections' folders under the project root.
   const DISK_SECTIONS = { media: 'media', prefabs: 'prefabs', scripts: 'scripts' };
   const KIND_TO_SECTION = { media: 'media', prefab: 'prefabs', script: 'scripts' };
  
@@ -136,8 +135,8 @@ export function useExplorerContextMenu({
    * Resolve a context-menu target to { path, reveal } for the OS file manager.
    *   reveal:true  -> select this file inside its parent (revealItemInDir)
    *   reveal:false -> open this folder (openPath)
-   * Returns null when there is nothing on disk to show (Shared Library,
-   * no project path, browser build, or an unresolvable target).
+   * Returns null when there is nothing on disk to show (no project path,
+   * browser build, or an unresolvable target).
    */
   const resolveDiskTarget = useCallback((target) => {
     const root = projectFolderHandle?.path;
@@ -163,7 +162,7 @@ export function useExplorerContextMenu({
  
     const section = KIND_TO_SECTION[target.kind];
     const item = target.item;
-    if (!section || !item) return null; // 'shared' and unknown kinds
+    if (!section || !item) return null; // unknown kinds
  
     if (target.kind === 'media') {
       if (item.path) return { path: item.path, reveal: true };
@@ -249,7 +248,7 @@ export function useExplorerContextMenu({
       } else if (target.kind === 'folder') {
         deleteFolder(target.section, target.name);
       } else {
-        // Single item (media/prefab/script/shared): previously deleted
+        // Single item (media/prefab/script): previously deleted
         // immediately with no confirmation, unlike the multi-select and
         // folder-with-contents paths above. Name-aware prompt so it reads
         // naturally for one item instead of the generic "1 item(s)?".

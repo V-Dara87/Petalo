@@ -288,7 +288,10 @@ export function useMediaSync({ entities, activeVideoItems, computedEntities, cur
  
           if (isPlaying) {
             const audDrift = Math.abs(aud.currentTime - localTime);
-            if (aud.paused || audDrift > 0.6) {
+            // Past the end of the file: play() would start it over.
+            if (Number.isFinite(aud.duration) && localTime >= aud.duration) {
+              if (!aud.paused) aud.pause();
+            } else if (aud.paused || audDrift > 0.6) {
               if (audDrift > 0.05) aud.currentTime = Math.max(0, localTime);
               aud.play().catch(() => {});
             }
