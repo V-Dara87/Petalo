@@ -42,7 +42,8 @@ export function makeCueReader(cues, localTime = 0) {
   const at = (name, fallback = null) => {
     const hit = list.find((c) => c.name === name);
     if (hit) return hit.time;
-    return Number.isFinite(fallback) ? fallback : null;
+    // Infinity is a real answer: "never, unless there is a flag".
+    return typeof fallback === 'number' && !Number.isNaN(fallback) ? fallback : null;
   };
   const cue = (name, fallback) => at(name, fallback);
   cue.list = list.map(({ name, time }) => ({ name, time }));

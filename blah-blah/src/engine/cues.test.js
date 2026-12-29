@@ -72,3 +72,12 @@ test('the cues a script uses are found in its code', () => {
   ]);
   assert.deepEqual(findScriptCues(''), []);
 });
+
+test('a fallback of Infinity means "never, unless there is a flag"', () => {
+  const without = makeCueReader([], 5);
+  assert.equal(without('end', Infinity), Infinity);
+  assert.equal(without.passed('end', Infinity), false);
+  assert.equal(without.progress('end', 0.5, Infinity), 0);
+  assert.equal(without('end'), null);
+  assert.equal(makeCueReader([{ id: 'a', name: 'end', time: 2 }], 5)('end', Infinity), 2);
+});

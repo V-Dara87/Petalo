@@ -70,6 +70,7 @@ after(async () => {
   await app?.close();
   if (results.length) {
     const file = path.join(PERF_ROOT, 'results', 'export-latest.json');
+    mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), start: START, duration: DURATION, results }, null, 2));
   }
 });
@@ -85,8 +86,9 @@ for (const engine of ENGINES) {
     await page.locator('button[title="Export / Render Video"]').click();
     await page.waitForSelector('.export-hub-modal');
     const card = engine === 'ffmpeg' ? 'FFmpeg Engine' : 'WebCodecs';
-    await page.locator('.export-hub-modal').getByText(card, { exact: true }).click();
-    await page.locator('.export-hub-modal button', { hasText: /^Start/ }).click();
+    // The FFmpeg card is disabled until the app has found FFmpeg.
+    await page.locator('.export-hub-modal .preset-card:not(.disabled-card)', { hasText: card }).click();
+    await page.locator('.export-hub-modal button', { hasText: engine === 'ffmpeg' ? /^Start FFmpeg/ : /^Start Export/ }).click();
 
     // EXPORT_TRACE=1: print the progress line and JS heap every 10 s.
     const trace = process.env.EXPORT_TRACE === '1'

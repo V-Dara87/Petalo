@@ -31,8 +31,8 @@ function segment(content, granularity) {
   return Array.from(segmenters.get(key).segment(content), (part) => part.segment);
 }
 
-// Never first on a line: closing marks, and Japanese word endings and particles.
-const STICKS_TO_PREVIOUS = /^(?:[\p{Pe}\p{Pf}\p{Po}\u3041-\u309f\u30fc\u17d7~〜…%％℃]+)$/u;
+// Never first on a line: closing marks, and short hiragana (particles, endings).
+const STICKS_TO_PREVIOUS = /^(?:[\p{Pe}\p{Pf}\p{Po}\u30fc\u17d7~〜…%％℃]+|[\u3041-\u309f\u30fc]{1,3})$/u;
 const OPENING_MARK = /[\p{Ps}\p{Pi}#@$¥]$/u;
 
 /**
@@ -625,9 +625,20 @@ export class DrawContext {
       if (fits || font || px <= minSize) break;
       px = Math.max(minSize, px * 0.95);
     }
+    // A title that nearly fits on one line reads better a little smaller.
+    if (balance && !font && lines.length > paragraphs.length) {
+      const single = px * (width / Math.max(...paragraphs.map((paragraph) => measure(paragraph.trim()))));
+      if (single >= Math.max(minSize, px * 0.78)) {
+        px = single * 0.999;
+        ctx.font = fontAt(px);
+        lines = layout(width);
+      }
+    }
     if (balance && lines.length > 1) {
       // The narrowest width with the same number of lines: no lone last word.
-      let low = width * 0.5;
+      // Never narrower than a word: that would break the word in two.
+      const word = Math.max(...paragraphs.flatMap((paragraph) => splitPhrases(paragraph).map((piece) => measure(piece.trimEnd()))));
+      let low = Math.min(width, Math.max(width * 0.5, word));
       let high = width;
       for (let i = 0; i < 8; i++) {
         const middle = (low + high) / 2;

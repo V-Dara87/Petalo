@@ -676,3 +676,13 @@ test('DrawContext.textBlock — fits its box and can show part of the letters', 
   draw.textBlock('あいうえ', { width: 9999, size: 50, letters: 0.5 });
   assert.deepEqual(ctx._calls.filter(([name]) => name === 'fillText').map((call) => call[1]), ['あい']);
 });
+
+test('DrawContext.textBlock — evening out the lines never breaks a word', () => {
+  const ctx = createMockCtx();
+  ctx.measureText = (value) => ({ width: [...value].length * Number(/([\d.]+)px/.exec(ctx.font)[1]) });
+  const draw = new DrawContext(ctx, { width: 1080, height: 1920 });
+  const content = '主人公の動きがなめらかで好きです。このアニメーションはどうやって作っているんですか？';
+  const { lines } = draw.textBlock(content, { width: 700, size: 58, measureOnly: true });
+  assert.ok(lines.some((line) => line.text.includes('アニメーション')), lines.map((line) => line.text).join('|'));
+  assert.equal(lines.map((line) => line.text).join(''), content);
+});
