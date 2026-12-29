@@ -18,6 +18,88 @@ export class MotionScript {
   onUnmount(args) {}
 }
 
+// ─── Text splitting (Japanese, Khmer and spaced scripts) ─────────────────────
+
+const segmenters = new Map();
+function segment(content, granularity) {
+  if (typeof Intl === 'undefined' || !Intl.Segmenter) {
+    return granularity === 'word' ? content.split(/(\s+)/).filter(Boolean) : [...content];
+  }
+  const locale = /[\u1780-\u17ff]/.test(content) ? 'km' : /[\u3040-\u30ff\u4e00-\u9fff]/.test(content) ? 'ja' : 'en';
+  const key = `${locale}:${granularity}`;
+  if (!segmenters.has(key)) segmenters.set(key, new Intl.Segmenter(locale, { granularity }));
+  return Array.from(segmenters.get(key).segment(content), (part) => part.segment);
+}
+
+// Never first on a line: closing marks, and Japanese word endings and particles.
+const STICKS_TO_PREVIOUS = /^(?:[\p{Pe}\p{Pf}\p{Po}\u3041-\u309f\u30fc\u17d7~〜…%％℃]+)$/u;
+const OPENING_MARK = /[\p{Ps}\p{Pi}#@$¥]$/u;
+
+/**
+ * The letters of a text as the reader sees them: a Khmer consonant stays with
+ * its vowel and subscripts. Use it to type text out.
+ */
+export function splitLetters(content) {
+  return segment(String(content ?? ''), 'grapheme');
+}
+
+/**
+ * The pieces a line may be broken between. Japanese and Khmer have no spaces
+ * between words, so they are split by dictionary. Spaces stay at the end of a piece.
+ */
+export function splitPhrases(content) {
+  const key = String(content ?? '');
+  let pieces = phraseCache.get(key);
+  if (!pieces) {
+    pieces = findPhrases(key);
+    // Scripts ask for the same few texts on every frame.
+    if (phraseCache.size > 500) phraseCache.clear();
+    phraseCache.set(key, pieces);
+  }
+  return pieces.slice();
+}
+
+const phraseCache = new Map();
+function findPhrases(content) {
+  const pieces = [];
+  // An apostrophe, a dot in "3.5" or a path keeps a spaced word in one piece.
+  for (const chunk of content.match(/\s+|[^\s\u0e00-\u0eff\u1780-\u17ff\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]+|[^\s\x21-\x7e]+/gu) || []) {
+    const words = /^[\x21-\x7e]+$/.test(chunk) ? [chunk] : segment(chunk, 'word');
+    for (const word of words) {
+      const last = pieces.length - 1;
+      const previous = pieces[last];
+      const glue = previous !== undefined && (/^\s+$/.test(word)
+        || (!/\s$/.test(previous) && (STICKS_TO_PREVIOUS.test(word) || OPENING_MARK.test(previous)
+          // A number stays with its unit.
+          || (/\d$/.test(previous) && /^[\u4e00-\u9fff\u30a0-\u30ff]/.test(word)))));
+      if (glue) pieces[last] += word;
+      else pieces.push(word);
+    }
+  }
+  return pieces;
+}
+
+/** Breaks one paragraph into lines no wider than `maxWidth`; `measure` gives a text's width. */
+function breakLines(content, maxWidth, measure) {
+  const lines = [];
+  let line = '';
+  const add = (piece) => {
+    if (!line || measure((line + piece).trimEnd()) <= maxWidth) {
+      line += piece;
+      return;
+    }
+    lines.push(line.trimEnd());
+    line = piece;
+  };
+  for (const piece of splitPhrases(content)) {
+    // A piece wider than the line (a long URL) is broken between letters.
+    if (measure(piece.trimEnd()) > maxWidth) splitLetters(piece).forEach(add);
+    else add(piece);
+  }
+  if (line.trim() || lines.length === 0) lines.push(line.trimEnd());
+  return lines;
+}
+
 // ─── DrawContext / CanvasKit (Motion Canvas style fluent 2D wrapper) ───────────
 
 export class DrawContext {
@@ -455,40 +537,19 @@ export class DrawContext {
     const textStr = String(content ?? '');
     const fontStr = this._formatFont({ font, size, weight, family });
     const lineSpacing = lineHeight || Math.round(size * 1.35);
-    const words = textStr.split(/\s+/);
-    const lines = [];
-    let currentLine = '';
+    let lines = [textStr];
 
     if (this.ctx) {
       this.ctx.save();
       this.ctx.font = fontStr;
-
-      for (let i = 0; i < words.length; i++) {
-        const testLine = currentLine ? `${currentLine} ${words[i]}` : words[i];
-        const w = this.ctx.measureText(testLine).width;
-        if (w > maxWidth && currentLine) {
-          lines.push(currentLine);
-          currentLine = words[i];
-          if (lines.length >= maxLines - 1) {
-            const remaining = words.slice(i).join(' ');
-            let truncated = remaining;
-            while (truncated.length > 0 && this.ctx.measureText(`${truncated}...`).width > maxWidth) {
-              truncated = truncated.slice(0, -1);
-            }
-            lines.push(`${truncated}...`);
-            currentLine = '';
-            break;
-          }
-        } else {
-          currentLine = testLine;
-        }
-      }
-      if (currentLine && lines.length < maxLines) {
-        lines.push(currentLine);
+      const measure = (value) => this.ctx.measureText(value).width;
+      lines = textStr.split(/\r?\n/).flatMap((paragraph) => breakLines(paragraph, maxWidth, measure));
+      if (lines.length > maxLines) {
+        const letters = splitLetters(lines.slice(maxLines - 1).join(' '));
+        while (letters.length > 0 && measure(`${letters.join('')}...`) > maxWidth) letters.pop();
+        lines = [...lines.slice(0, maxLines - 1), `${letters.join('').trimEnd()}...`];
       }
       this.ctx.restore();
-    } else {
-      lines.push(textStr);
     }
 
     const totalHeight = lines.length * lineSpacing;
@@ -508,6 +569,117 @@ export class DrawContext {
     });
 
     return { lines, count: lines.length, totalHeight, maxWidth };
+  }
+
+  /**
+   * A block of text that always fits: it is broken into lines (Japanese and
+   * Khmer too) and made smaller until it fits `width` and `height`.
+   * `letters` (0-1) shows only the first part, letter by letter.
+   */
+  textBlock(content, {
+    x = 0,
+    y = 0,
+    width = 800,
+    height = Infinity,
+    size = 64,
+    minSize = size * 0.4,
+    weight = 700,
+    family = 'sans-serif',
+    font,
+    lineHeight,
+    maxLines = Infinity,
+    align = 'center',
+    valign = 'middle',
+    balance = true,
+    color = '#ffffff',
+    fill = color,
+    stroke,
+    strokeWidth = 0,
+    shadow,
+    alpha,
+    letters = 1,
+    drawLine,
+    measureOnly = false,
+  } = {}) {
+    const textStr = String(content ?? '').trim();
+    const khmer = /[\u1780-\u17ff]/.test(textStr);
+    const spacing = lineHeight ?? (khmer ? 1.55 : 1.28);
+    const names = [...new Set([family, 'Noto Sans JP', 'Noto Sans Khmer'])].map((name) => `"${name}"`).join(', ');
+    const fontAt = (px) => (font ? font : `${weight} ${px}px ${names}, sans-serif`);
+    const empty = { x, y, width: 0, height: 0, size, lines: [] };
+    if (!this.ctx || !textStr) return empty;
+
+    const ctx = this.ctx;
+    ctx.save();
+    const measure = (value) => ctx.measureText(value).width;
+    const paragraphs = textStr.split(/\r?\n/);
+    const layout = (limit) => paragraphs.flatMap((paragraph) => breakLines(paragraph, limit, measure));
+    let px = size;
+    let lines;
+    for (;;) {
+      ctx.font = fontAt(px);
+      lines = layout(width);
+      // A word broken in the middle is worse than a smaller size.
+      const whole = paragraphs.every((paragraph) => splitPhrases(paragraph).every((piece) => measure(piece.trimEnd()) <= width));
+      const fits = whole && lines.length <= maxLines && lines.length * px * spacing <= height;
+      if (fits || font || px <= minSize) break;
+      px = Math.max(minSize, px * 0.95);
+    }
+    if (balance && lines.length > 1) {
+      // The narrowest width with the same number of lines: no lone last word.
+      let low = width * 0.5;
+      let high = width;
+      for (let i = 0; i < 8; i++) {
+        const middle = (low + high) / 2;
+        if (layout(middle).length > lines.length) low = middle;
+        else high = middle;
+      }
+      lines = layout(high);
+    }
+
+    const step = px * spacing;
+    const total = lines.length * step;
+    const top = valign === 'top' ? y : valign === 'bottom' ? y - total : y - total / 2;
+    const placed = lines.map((line, index) => {
+      const w = measure(line);
+      const left = align === 'left' ? x : align === 'right' ? x - w : x - w / 2;
+      return { text: line, x: left, y: top + step * (index + 0.5), width: w, index };
+    });
+    const box = {
+      x: placed.reduce((least, line) => Math.min(least, line.x), Infinity),
+      y: top,
+      width: placed.reduce((most, line) => Math.max(most, line.width), 0),
+      height: total,
+      size: px,
+      lines: placed,
+    };
+
+    if (!measureOnly) {
+      this._applyStyles({ fill, stroke, lineWidth: strokeWidth, shadow, alpha, lineJoin: 'round' });
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const shown = Math.max(0, Math.min(1, letters));
+      const count = shown < 1 ? placed.reduce((sum, line) => sum + splitLetters(line.text).length, 0) : 0;
+      let left = shown < 1 ? Math.floor(count * shown + 1e-6) : Infinity;
+      for (const line of placed) {
+        if (left <= 0) break;
+        let part = line.text;
+        if (left !== Infinity) {
+          const all = splitLetters(line.text);
+          part = all.slice(0, left).join('');
+          left -= all.length;
+        }
+        const paint = () => {
+          // Outline first, so it never eats into the letters.
+          if (stroke && strokeWidth > 0) ctx.strokeText(part, line.x, line.y);
+          if (fill) ctx.fillText(part, line.x, line.y);
+        };
+        if (drawLine) this.isolate(() => drawLine({ ...line, text: part, size: px }, paint));
+        else paint();
+      }
+    }
+    ctx.restore();
+    return box;
   }
 
   badge(text, {
@@ -3190,6 +3362,8 @@ export default {
   DrawContext,
   CanvasKit,
   createDrawContext,
+  splitLetters,
+  splitPhrases,
   CanvasNode,
   RectNode,
   TextNode,

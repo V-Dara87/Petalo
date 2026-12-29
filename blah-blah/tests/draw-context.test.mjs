@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DrawContext, CanvasKit, createDrawContext, CanvasComponent, CanvasNode, RectNode, TextNode, CircleNode } from '../packages/blahblah-sdk/index.js';
+import { DrawContext, CanvasKit, createDrawContext, splitLetters, splitPhrases, CanvasComponent, CanvasNode, RectNode, TextNode, CircleNode } from '../packages/blahblah-sdk/index.js';
 
 // ─── Minimal canvas mock ──────────────────────────────────────────────────────
 
@@ -634,4 +634,45 @@ test('DrawContext.cornerBrackets — draws 4 L-shaped brackets', () => {
   // 4 corners * 2 arms = 8 lineTo calls
   assert.equal(lineToCalls.length, 8);
   assert.ok(ctx._calls.some(c => c[0] === 'stroke'));
+});
+
+// ─── Text without spaces ─────────────────────────────────────────────────────
+
+test('splitPhrases — Japanese and Khmer break between words, marks stay with the word before', () => {
+  assert.deepEqual(splitPhrases('ジャンプを直したら、壁をすり抜けなくなった！').at(-1), '抜けなくなった！');
+  assert.deepEqual(splitPhrases('完成まで3日です。'), ['完成まで', '3日です。']);
+  const khmer = splitPhrases('ថ្ងៃនេះខ្ញុំបានជួសជុលបញ្ហា។');
+  assert.ok(khmer.length >= 4, khmer.join('|'));
+  assert.equal(khmer.at(-1), 'បញ្ហា។');
+  assert.deepEqual(splitPhrases("don't stop (now)"), ["don't ", 'stop ', '(now)']);
+});
+
+test('splitLetters — a Khmer cluster stays whole', () => {
+  assert.deepEqual(splitLetters('ខ្ញុំបាន'), ['ខ្ញុំ', 'បា', 'ន']);
+});
+
+test('DrawContext.textWrap — wraps Japanese and Khmer and loses nothing', () => {
+  const draw = new DrawContext(createMockCtx(), { width: 1920, height: 1080 });
+  for (const content of ['今日はセーブ機能を作っていきます', 'ថ្ងៃនេះខ្ញុំបានជួសជុលបញ្ហានៃការលោត']) {
+    const { lines } = draw.textWrap(content, { maxWidth: 80, size: 16 });
+    assert.ok(lines.length >= 2, `${lines}`);
+    assert.equal(lines.join(''), content);
+  }
+  assert.deepEqual(draw.textWrap('a\nb', { maxWidth: 80 }).lines, ['a', 'b']);
+});
+
+test('DrawContext.textBlock — fits its box and can show part of the letters', () => {
+  const ctx = createMockCtx();
+  // 1 letter = its font size wide, so shrinking is visible.
+  ctx.measureText = (value) => ({ width: [...value].length * Number(/([\d.]+)px/.exec(ctx.font)[1]) });
+  const draw = new DrawContext(ctx, { width: 1080, height: 1920 });
+  const content = '今日はセーブ機能を作っていきます';
+  const box = draw.textBlock(content, { width: 500, height: 200, size: 100 });
+  assert.ok(box.height <= 200, `height ${box.height}`);
+  assert.ok(box.width <= 500, `width ${box.width}`);
+  assert.equal(box.lines.map((line) => line.text).join(''), content);
+
+  ctx._calls.length = 0;
+  draw.textBlock('あいうえ', { width: 9999, size: 50, letters: 0.5 });
+  assert.deepEqual(ctx._calls.filter(([name]) => name === 'fillText').map((call) => call[1]), ['あい']);
 });

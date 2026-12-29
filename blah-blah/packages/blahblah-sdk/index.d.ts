@@ -229,6 +229,33 @@ export interface DrawImageResult {
 export interface DrawTextWrapOptions extends DrawTextOptions {
   maxWidth?: number; lineHeight?: number; maxLines?: number;
 }
+export interface DrawTextBlockOptions extends Omit<DrawTextOptions, 'baseline'> {
+  /** Widest line in px. Default 800. */
+  width?: number;
+  /** Tallest block in px. Default: no limit. */
+  height?: number;
+  /** Largest letter size; the block shrinks from here until it fits. Default 64. */
+  size?: number;
+  /** Smallest letter size. Default 40% of `size`. */
+  minSize?: number;
+  /** Line spacing as a multiple of the size. Default 1.55 for Khmer, else 1.28. */
+  lineHeight?: number;
+  maxLines?: number;
+  /** Where `x` is on the lines. Default `'center'`. */
+  align?: 'left' | 'center' | 'right';
+  /** Where `y` is on the block. Default `'middle'`. */
+  valign?: 'top' | 'middle' | 'bottom';
+  /** Make the lines about equally long. Default true. */
+  balance?: boolean;
+  /** 0-1: how much of the text to show, letter by letter. Default 1. */
+  letters?: number;
+  /** Draw each line yourself: move or fade it, then call `paint()`. */
+  drawLine?: (line: TextBlockLine & { size: number }, paint: () => void) => void;
+  /** Only work out the lines and the size. */
+  measureOnly?: boolean;
+}
+export interface TextBlockLine { text: string; x: number; y: number; width: number; index: number }
+export interface TextBlockResult { x: number; y: number; width: number; height: number; size: number; lines: TextBlockLine[] }
 export interface DrawBadgeOptions {
   x?: number; y?: number; bg?: string; color?: string; radius?: number; padding?: number | [number, number];
   size?: number; weight?: number; family?: string; border?: { color?: string; width?: number };
@@ -314,6 +341,12 @@ export class DrawContext {
   measureText(content: string, options?: DrawTextOptions): { width: number; height: number; font: string };
   /** Draws a single line of text. Returns bounding info. */
   text(content: string | number, options?: DrawTextOptions): TextResult;
+  /**
+   * Draws text that always fits its box: wrapped (Japanese and Khmer too, which
+   * have no spaces) and made smaller when needed. (x, y) is the middle of the block.
+   * @example draw.textBlock(props.title, { width: width * 0.8, height: 300, size: 90, family: props.font });
+   */
+  textBlock(content: string, options?: DrawTextBlockOptions): TextBlockResult;
   /** Draws word-wrapped text. Returns lines info. */
   textWrap(content: string, options?: DrawTextWrapOptions): { lines: string[]; count: number; totalHeight: number; maxWidth: number };
   /** Draws a filled pill/badge (bg rect + centered text). */
@@ -730,6 +763,11 @@ export function drawCube3D(ctx: CanvasRenderingContext2D, options?: Draw3DOption
 export function drawPyramid3D(ctx: CanvasRenderingContext2D, options?: Draw3DOptions): void;
 export function drawCylinder3D(ctx: CanvasRenderingContext2D, options?: Draw3DOptions): void;
 export function drawSphere3D(ctx: CanvasRenderingContext2D, options?: Draw3DOptions): void;
+
+/** The letters of a text as the reader sees them (a Khmer cluster stays whole). */
+export function splitLetters(content: string): string[];
+/** The pieces a line may be broken between, for Japanese and Khmer too. */
+export function splitPhrases(content: string): string[];
 
 // ─── Function-style scripts: canvasScript / motionScript ─────────────────────
 
