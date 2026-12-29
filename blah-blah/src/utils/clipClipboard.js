@@ -103,6 +103,13 @@ export function buildPastedClips(clips, pasteTime, trackIds = [], makeId) {
   const idMap = new Map();
   clips.forEach((c) => idMap.set(c.id, mint()));
  
+  // A pasted prefab instance is its own instance, not part of the original.
+  const instanceIds = new Map();
+  const instanceIdFor = (id) => {
+    if (!instanceIds.has(id)) instanceIds.set(id, `pinst-${crypto.randomUUID()}`);
+    return instanceIds.get(id);
+  };
+
   const fallbackTrack = trackIds[0] || 'track-1';
   const trackSet = new Set(trackIds);
  
@@ -112,6 +119,7 @@ export function buildPastedClips(clips, pasteTime, trackIds = [], makeId) {
     return {
       ...rest,
       id: idMap.get(c.id),
+      ...(c.prefabInstanceId ? { prefabInstanceId: instanceIdFor(c.prefabInstanceId) } : {}),
       parentId: c.parentId && idMap.has(c.parentId) ? idMap.get(c.parentId) : null,
       trackId,
       startTime: Math.max(0, (c.startTime || 0) + shift),

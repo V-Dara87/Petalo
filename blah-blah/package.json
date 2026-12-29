@@ -31,6 +31,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "e2e:phone-mic": "node --test --test-concurrency=1 perf/e2e/phoneMic.e2e.mjs",
+    "e2e:project-safety": "node --test --test-concurrency=1 perf/e2e/projectSafety.e2e.mjs",
     "e2e:library": "node --test --test-concurrency=1 perf/e2e/library.e2e.mjs",
     "e2e:export": "node --test --test-concurrency=1 perf/e2e/export.e2e.mjs"
   },

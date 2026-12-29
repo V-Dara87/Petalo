@@ -1,17 +1,16 @@
-import { cropCues, shiftCues, splitCues } from '../engine/cues';
 import { isTimelineDragging } from '../utils/dragState';
 import { useCallback, useRef } from 'react';
 import {
   createGameObject,
   createDefaultTransform,
   createTransitionClipEntity,
+  isScriptComponent,
   removeEntitiesByIds,
   syncPrefabInstances,
 } from '../engine/ecs';
 import { planTransitionPlacement, buildMediaDurationsFromAssets, TRANSITION_DEFAULT_DURATION } from '../engine/renderPipeline';
 import { detectScriptKind, extractScriptProps } from '../engine/scriptRunner';
-import { computeTrimmedOffset } from '../utils/mediaOffset';
-import { splitSubtitleTrack } from '../utils/subtitlePhraseEdit';
+import { cutClipToSegments, moveClipStart, splitClip } from '../utils/clipSlice';
 import { applyClipOverlapPolicy } from '../utils/overlapPolicy';
 import { getClipOverlapMode } from '../services/editorSettings';
 import { showNotice } from '../utils/notice';
@@ -57,6 +56,7 @@ import {
   copyToClipboard,
   getClipboardClips,
   buildPastedClips,
+  expandWithDescendants,
 } from '../utils/clipClipboard';
  
 /**
@@ -243,25 +243,9 @@ export function useEntityActions({
     if (playhead <= start + 0.001 || playhead >= end - 0.001) return;
  
     if (direction === 'before') {
-      // trimmedAmount is a TIMELINE delta; scale by each component's own
-      // speed to get the correct SOURCE-time mediaOffset shift.
-      const trimmedAmount = playhead - start;
-      const newComponents = target.components?.map((c) => {
-        if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
-          const origOffset = c.mediaOffset || 0;
-          const speed = c.speed || 1;
-          return { ...c, mediaOffset: computeTrimmedOffset(origOffset, trimmedAmount, speed) };
-        }
-        return c;
-      }) || [];
+      const parent = entities.find((e) => e.id === target.parentId) || null;
       setEntities((prev) => prev.map((e) => e.id === entityId
-        ? {
-          ...e,
-          startTime: playhead,
-          duration: end - playhead,
-          components: newComponents,
-          ...(e.cues ? { cues: shiftCues(e.cues, trimmedAmount) } : {}),
-        }
+        ? { ...e, startTime: playhead, duration: end - playhead, ...moveClipStart(target, playhead - start, parent) }
         : e
       ));
     } else if (direction === 'after') {
@@ -336,16 +320,21 @@ export function useEntityActions({
   // Duplicate one or more entities. Each copy gets a fresh id, cloned
   // components, and is offset by the extent of the selection so copies land
   // right after the originals on their own tracks.
-  const handleDuplicateClips = useCallback((clipIds) => {
+  // Linked children (a video's sound) are copied with their parent, as in Copy.
+  // `inPlace` puts the copies on top of the originals instead (Shift+Alt-drag).
+  // The ids of the copies of `clipIds` come first in the result.
+  const handleDuplicateClips = useCallback((clipIds, { inPlace = false } = {}) => {
     const ids = Array.isArray(clipIds) ? clipIds : [clipIds];
     if (ids.length === 0) return [];
  
-    const targets = entities.filter((e) => ids.includes(e.id));
+    const wanted = expandWithDescendants(entities, ids);
+    const targets = entities.filter((e) => wanted.has(e.id))
+      .sort((a, b) => Number(ids.includes(b.id)) - Number(ids.includes(a.id)));
     if (targets.length === 0) return [];
  
     const minStart = Math.min(...targets.map((m) => m.startTime));
     const maxEnd = Math.max(...targets.map((m) => m.startTime + m.duration));
-    const delta = maxEnd - minStart;
+    const delta = inPlace ? 0 : maxEnd - minStart;
  
     // Map old target ids to new generated ids
     const idMap = new Map();
@@ -353,6 +342,14 @@ export function useEntityActions({
       idMap.set(t.id, `go-${crypto.randomUUID()}`);
     });
  
+    // A copy is a prefab instance of its own: Detach, Revert and Apply on it
+    // must not reach the original.
+    const instanceIds = new Map();
+    const instanceIdFor = (id) => {
+      if (!instanceIds.has(id)) instanceIds.set(id, `pinst-${crypto.randomUUID()}`);
+      return instanceIds.get(id);
+    };
+
     const newClips = targets.map((target) => {
       const { linkGroupId: _linkGroupId, ...rest } = target;
       // If the parent was also duplicated in this batch, link to the new parent copy;
@@ -361,6 +358,7 @@ export function useEntityActions({
       return {
         ...rest,
         id: idMap.get(target.id),
+        ...(target.prefabInstanceId ? { prefabInstanceId: instanceIdFor(target.prefabInstanceId) } : {}),
         parentId: mappedParentId,
         name: `${target.name} (Copy)`,
         startTime: target.startTime + delta,
@@ -375,7 +373,7 @@ export function useEntityActions({
     // copy is created on top of its original and then moved, and that move is
     // where the policy applies.
     const overlapMode = getClipOverlapMode();
-    if (overlapMode === 'up' || overlapMode === 'down') {
+    if (!inPlace && (overlapMode === 'up' || overlapMode === 'down')) {
       const res = applyClipOverlapPolicy({
         prevEntities: entities, nextEntities: [...entities, ...newClips], tracks, mode: overlapMode, changedIds: newIds,
       });
@@ -468,44 +466,20 @@ export function useEntityActions({
       const part2Start = start + part1Dur;
       const part2Dur = end - part2Start;
  
-      // SubtitleTrack phrase times are entity-LOCAL (0 = this clip's start), so
-      // each half needs its own phrases: the first keeps everything before the
-      // cut, the second gets the rest re-based to its own 0. Copying the whole
-      // list into both halves made the second half replay the subtitles from
-      // the beginning.
-      const subtitleTrack = target.components?.find(c => c.type === 'SubtitleTrack');
-      const [subtitleFirst, subtitleSecond] = subtitleTrack
-        ? splitSubtitleTrack(subtitleTrack, part1Dur)
-        : [null, null];
- 
-      // part1Dur is a TIMELINE delta; scale by each component's own speed
-      // to get the correct SOURCE-time mediaOffset for the second half.
-      const part2Components = target.components?.map(c => {
-        if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
-          const origOffset = c.mediaOffset || 0;
-          const speed = c.speed || 1;
-          return { ...c, mediaOffset: computeTrimmedOffset(origOffset, part1Dur, speed) };
-        }
-        if (c.type === 'SubtitleTrack' && subtitleSecond) return subtitleSecond;
-        return JSON.parse(JSON.stringify(c));
-      }) || [];
- 
-      const [cuesFirst, cuesSecond] = target.cues ? splitCues(target.cues, part1Dur) : [];
-      const part1 = { ...target, name: `${target.name}_001`, duration: part1Dur };
-      if (cuesFirst) part1.cues = cuesFirst;
-      if (subtitleFirst) {
-        part1.components = target.components.map(c => (c.type === 'SubtitleTrack' ? subtitleFirst : c));
-      }
+      // Everything inside the clip (media position, keyframes, Cues, subtitles,
+      // fades) is divided by utils/clipSlice.js.
+      const parent = entities.find((e) => e.id === target.parentId) || null;
+      const [firstHalf, secondHalf] = splitClip(target, part1Dur, parent);
+      const part1 = { ...target, ...firstHalf, name: `${target.name}_001` };
       const newId = `go-${crypto.randomUUID()}`;
       parentPart2Map.set(target.id, newId);
       const part2 = {
         ...target,
+        ...secondHalf,
         id: newId,
         name: `${target.name}_002`,
         startTime: part2Start,
         duration: part2Dur,
-        components: part2Components,
-        ...(cuesSecond ? { cues: cuesSecond } : {}),
       };
  
       updatedMap.set(target.id, part1);
@@ -534,253 +508,26 @@ export function useEntityActions({
       const target = entities.find((e) => e.id === targetId);
       if (!target) return;
  
-      // Identify companion video/audio entities
-      let primaryEntity = target;
-      let childEntities = [];
- 
-      if (target.parentId) {
-        const parent = entities.find((e) => e.id === target.parentId);
-        if (parent && (parent.type === 'video' || parent.components?.some((c) => c.type === 'VideoRenderer'))) {
-          primaryEntity = parent;
-          childEntities = entities.filter((e) => e.parentId === parent.id);
-        }
-      } else {
-        childEntities = entities.filter((e) => e.parentId === target.id);
-      }
- 
-      const allGroupEntities = [primaryEntity, ...childEntities];
-      const origStart = primaryEntity.startTime;
-      const origDur = primaryEntity.duration;
- 
-      const segments = Array.isArray(keptSegments) ? keptSegments : [];
-      if (segments.length === 0) {
-        // Entire clip was silent -> remove all in group
-        const groupIds = new Set(allGroupEntities.map((e) => e.id));
-        setEntities((prev) => {
-          let updated = prev.filter((e) => !groupIds.has(e.id));
-          if (ripple) {
-            const affectedTrackIds = new Set(allGroupEntities.map((e) => e.trackId));
-            updated = updated.map((e) => {
-              if (affectedTrackIds.has(e.trackId) && e.startTime >= origStart + origDur - 0.05) {
-                return { ...e, startTime: Math.max(origStart, e.startTime - origDur) };
-              }
-              return e;
-            });
-          }
-          return updated;
-        });
-        return;
-      }
- 
-      // Generate replacement segments
-      const toAdd = [];
-      const updatedMap = new Map();
-      let rippleAccumTime = 0;
- 
-      for (let i = 0; i < segments.length; i++) {
-        const seg = segments[i];
-        const segStartTime = ripple ? origStart + rippleAccumTime : origStart + seg.start;
-        const segDur = seg.duration;
-        rippleAccumTime += segDur;
- 
-        // Primary entity slice
-        const isFirst = i === 0;
-        const primaryId = isFirst ? primaryEntity.id : `go-${crypto.randomUUID()}`;
- 
-        const primaryComponents = primaryEntity.components?.map((c) => {
-          if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
-            const origOffset = c.mediaOffset || 0;
-            const speed = c.speed || 1;
-            return { ...c, mediaOffset: computeTrimmedOffset(origOffset, seg.start, speed) };
-          }
-          return JSON.parse(JSON.stringify(c));
-        }) || [];
- 
-        const primarySlice = {
-          ...primaryEntity,
-          id: primaryId,
-          name: isFirst ? primaryEntity.name : `${primaryEntity.name}_${String(i + 1).padStart(3, '0')}`,
-          startTime: segStartTime,
-          duration: segDur,
-          components: primaryComponents,
-          ...(primaryEntity.cues ? { cues: cropCues(primaryEntity.cues, seg.start, segDur) } : {}),
-        };
- 
-        if (isFirst) {
-          updatedMap.set(primaryEntity.id, primarySlice);
-        } else {
-          toAdd.push(primarySlice);
-        }
- 
-        // Child entities slices (e.g. linked audio or callouts)
-        for (const child of childEntities) {
-          const childId = isFirst ? child.id : `go-${crypto.randomUUID()}`;
-          const childComponents = child.components?.map((c) => {
-            if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
-              const origOffset = c.mediaOffset || 0;
-              const speed = c.speed || 1;
-              return { ...c, mediaOffset: computeTrimmedOffset(origOffset, seg.start, speed) };
-            }
-            return JSON.parse(JSON.stringify(c));
-          }) || [];
- 
-          const childSlice = {
-            ...child,
-            id: childId,
-            parentId: primaryId,
-            name: isFirst ? child.name : `${child.name}_${String(i + 1).padStart(3, '0')}`,
-            startTime: segStartTime,
-            duration: segDur,
-            components: childComponents,
-            ...(child.cues ? { cues: cropCues(child.cues, seg.start, segDur) } : {}),
-          };
- 
-          if (isFirst) {
-            updatedMap.set(child.id, childSlice);
-          } else {
-            toAdd.push(childSlice);
-          }
-        }
-      }
- 
-      const totalKept = segments.reduce((sum, s) => sum + s.duration, 0);
-      const totalCut = Math.max(0, origDur - totalKept);
-      const affectedTrackIds = new Set(allGroupEntities.map((e) => e.trackId));
-      const groupIds = new Set(allGroupEntities.map((e) => e.id));
- 
-      setEntities((prev) => {
-        const next = prev.map((e) => {
-          if (updatedMap.has(e.id)) {
-            return updatedMap.get(e.id);
-          }
-          if (ripple && totalCut > 0 && affectedTrackIds.has(e.trackId) && !groupIds.has(e.id)) {
-            if (e.startTime >= origStart + origDur - 0.05) {
-              return { ...e, startTime: Math.max(origStart + totalKept, e.startTime - totalCut) };
-            }
-          }
-          return e;
-        });
-        return next.concat(toAdd);
-      });
+      // A linked audio clip is cut together with its video.
+      const parent = target.parentId ? entities.find((e) => e.id === target.parentId) : null;
+      const primary = parent && (parent.type === 'video' || parent.components?.some((c) => c.type === 'VideoRenderer'))
+        ? parent
+        : target;
+      setEntities((prev) => cutClipToSegments(prev, primary.id, keptSegments, { ripple }));
       return;
     }
  
     if (targetType === 'track') {
-      const trackClips = entities
-        .filter((e) => e.trackId === targetId && !e.parentId)
-        .sort((a, b) => a.startTime - b.startTime);
- 
-      if (trackClips.length === 0) return;
- 
-      const clipMap = cutsByClipId instanceof Map ? cutsByClipId : new Map(Object.entries(cutsByClipId || {}));
-      let currentEntities = [...entities];
- 
-      for (const clip of trackClips) {
-        const segs = clipMap.get(clip.id);
-        if (segs && Array.isArray(segs)) {
-          // Re-query clip in currentEntities in case its startTime changed from previous ripple
-          const liveClip = currentEntities.find((e) => e.id === clip.id);
-          if (!liveClip) continue;
- 
-          // Apply cut to this single clip within currentEntities
-          let childEntities = currentEntities.filter((e) => e.parentId === liveClip.id);
-          const allGroup = [liveClip, ...childEntities];
-          const origStart = liveClip.startTime;
-          const origDur = liveClip.duration;
-          const groupIds = new Set(allGroup.map((e) => e.id));
- 
-          if (segs.length === 0) {
-            currentEntities = currentEntities.filter((e) => !groupIds.has(e.id));
-            if (ripple) {
-              const affTrackIds = new Set(allGroup.map((e) => e.trackId));
-              currentEntities = currentEntities.map((e) => {
-                if (affTrackIds.has(e.trackId) && e.startTime >= origStart + origDur - 0.05) {
-                  return { ...e, startTime: Math.max(origStart, e.startTime - origDur) };
-                }
-                return e;
-              });
-            }
-            continue;
-          }
- 
-          const toAdd = [];
-          const updatedMap = new Map();
-          let accum = 0;
- 
-          for (let i = 0; i < segs.length; i++) {
-            const seg = segs[i];
-            const segStartTime = ripple ? origStart + accum : origStart + seg.start;
-            const segDur = seg.duration;
-            accum += segDur;
-            const isFirst = i === 0;
-            const primaryId = isFirst ? liveClip.id : `go-${crypto.randomUUID()}`;
- 
-            const compPrim = liveClip.components?.map((c) => {
-              if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
-                const origOffset = c.mediaOffset || 0;
-                const speed = c.speed || 1;
-                return { ...c, mediaOffset: computeTrimmedOffset(origOffset, seg.start, speed) };
-              }
-              return JSON.parse(JSON.stringify(c));
-            }) || [];
- 
-            const pSlice = {
-              ...liveClip,
-              id: primaryId,
-              name: isFirst ? liveClip.name : `${liveClip.name}_${String(i + 1).padStart(3, '0')}`,
-              startTime: segStartTime,
-              duration: segDur,
-              components: compPrim,
-              ...(liveClip.cues ? { cues: cropCues(liveClip.cues, seg.start, segDur) } : {}),
-            };
- 
-            if (isFirst) updatedMap.set(liveClip.id, pSlice);
-            else toAdd.push(pSlice);
- 
-            for (const ch of childEntities) {
-              const chId = isFirst ? ch.id : `go-${crypto.randomUUID()}`;
-              const compCh = ch.components?.map((c) => {
-                if (c.type === 'VideoRenderer' || c.type === 'AudioSource') {
-                  const origOffset = c.mediaOffset || 0;
-                  const speed = c.speed || 1;
-                  return { ...c, mediaOffset: computeTrimmedOffset(origOffset, seg.start, speed) };
-                }
-                return JSON.parse(JSON.stringify(c));
-              }) || [];
- 
-              const chSlice = {
-                ...ch,
-                id: chId,
-                parentId: primaryId,
-                name: isFirst ? ch.name : `${ch.name}_${String(i + 1).padStart(3, '0')}`,
-                startTime: segStartTime,
-                duration: segDur,
-                components: compCh,
-                ...(ch.cues ? { cues: cropCues(ch.cues, seg.start, segDur) } : {}),
-              };
- 
-              if (isFirst) updatedMap.set(ch.id, chSlice);
-              else toAdd.push(chSlice);
-            }
-          }
- 
-          const totKept = segs.reduce((s, x) => s + x.duration, 0);
-          const totCut = Math.max(0, origDur - totKept);
-          const affTracks = new Set(allGroup.map((e) => e.trackId));
- 
-          currentEntities = currentEntities.map((e) => {
-            if (updatedMap.has(e.id)) return updatedMap.get(e.id);
-            if (ripple && totCut > 0 && affTracks.has(e.trackId) && !groupIds.has(e.id)) {
-              if (e.startTime >= origStart + origDur - 0.05) {
-                return { ...e, startTime: Math.max(origStart + totKept, e.startTime - totCut) };
-              }
-            }
-            return e;
-          }).concat(toAdd);
-        }
-      }
- 
-      setEntities(currentEntities);
+      const segmentsByClip = cutsByClipId instanceof Map ? cutsByClipId : new Map(Object.entries(cutsByClipId || {}));
+      const clipIds = entities
+        .filter((e) => e.trackId === targetId && !e.parentId && Array.isArray(segmentsByClip.get(e.id)))
+        .sort((a, b) => a.startTime - b.startTime)
+        .map((e) => e.id);
+      if (clipIds.length === 0) return;
+      setEntities((prev) => clipIds.reduce(
+        (list, id) => cutClipToSegments(list, id, segmentsByClip.get(id), { ripple }),
+        prev,
+      ));
     }
   }, [entities, setEntities]);
 
@@ -1378,9 +1125,17 @@ export function useEntityActions({
   // Delete track and all clips on it
   const handleDeleteTrack = useCallback((trackId) => {
     if (tracks.length <= 1) return;
-    setTracks(prev => prev.filter(t => t.id !== trackId));
-    setEntities(prev => prev.filter(e => e.trackId !== trackId));
-  }, [tracks.length, setTracks, setEntities]);
+    // One history entry, or the first Ctrl+Z would bring back clips without a track.
+    setProjectHistoryState((prev) => {
+      if (prev.tracks.length <= 1) return prev;
+      const doomed = prev.entities.filter((e) => e.trackId === trackId).map((e) => e.id);
+      return {
+        ...prev,
+        tracks: prev.tracks.filter((t) => t.id !== trackId),
+        entities: doomed.length > 0 ? removeEntitiesByIds(prev.entities, doomed) : prev.entities,
+      };
+    });
+  }, [tracks.length, setProjectHistoryState]);
  
   return {
     handleUpdateEntity,

@@ -9,6 +9,7 @@ import { useScriptEditorWorkspace } from './hooks/useScriptEditorWorkspace';
 import { ScriptEditorWorkspaceContext } from './dock/ScriptEditorWorkspaceContext';
 import { useProjectPersistence } from './hooks/useProjectPersistence';
 import { useProjectAutosave } from './hooks/useProjectAutosave';
+import { useCloseGuard } from './hooks/useCloseGuard';
 import { useAiBridgeListener } from './hooks/useAiBridgeListener';
 import { useAsrSettings } from './hooks/useAsrSettings';
 import { useAutosaveSettings } from './hooks/useAutosaveSettings';
@@ -23,6 +24,7 @@ import { usePrefabEditing } from './hooks/usePrefabEditing';
 import { useOsFileDrop } from './hooks/useOsFileDrop';
 import { useMenuBarConfig } from './hooks/useMenuBarConfig';
 import { registerDevTestHook } from './utils/devTestHooks';
+import { replaceMediaSrc } from './utils/mediaNames';
 import { useEditorPlaybackHandlers } from './hooks/useEditorPlaybackHandlers';
 import { MenuBar } from './components/shell/MenuBar';
 import { ProjectJsonModal } from './components/modals/ProjectJsonModal';
@@ -240,6 +242,9 @@ export function App() {
     setSchemaWarning,
     handleSaveProjectToDisk,
     requestSave,
+    saveAndSettle,
+    savedSnapshotAtRef,
+    isSaving,
   } = useProjectPersistence({
     getProjectState: () => projectState,
     onNeedNewProject: () => setIsNewProjectOpen(true),
@@ -259,9 +264,13 @@ export function App() {
   // function be filled in after useProjectStore runs, while still being
   // callable from inside handleAddMediaAsset above at any time.
   const reconcileAssetUrlRef = useRef(null);
+  // Same reason: opening a project first saves the current one, and the hook
+  // that knows how is set up at the end.
+  const settleBeforeLeavingRef = useRef(null);
+  const settleCurrentProject = useCallback(() => settleBeforeLeavingRef.current?.() ?? true, []);
   const {
     mediaAssets, setMediaAssets, handleAddMediaAsset, handleRemoveMediaAsset,
-    handleMoveMediaAsset, handleReplaceMediaAsset,
+    handleMoveMediaAsset, handleRenameMediaAsset, handleReplaceMediaAsset,
   } = useMediaAssets({
     projectFolderHandle,
     onReconcileAssetUrl: (oldUrl, newUrl) => reconcileAssetUrlRef.current?.(oldUrl, newUrl),
@@ -281,7 +290,7 @@ export function App() {
   const {
     entities, tracks, scripts, prefabs,
     setEntities, setTracks, setPrefabs,
-    undo, redo, canUndo, canRedo,
+    undo, redo, canUndo, canRedo, rewriteProjectHistory,
     handleUpdateEntity, handleUpdateClips, handleDuplicateClips,
     handleCopyClips, handlePasteClips,
     handleDeleteEntity, handleRippleTrimToPlayhead, handleSplitEntity,
@@ -313,6 +322,7 @@ export function App() {
     setMediaAssets,
     mediaAssets,
     getPlaybackTime,
+    settleBeforeLeaving: settleCurrentProject,
   });
  
   // Experimental VST3 inserts: live flag from Settings > Audio > Plugins.
@@ -345,26 +355,12 @@ export function App() {
   useEffect(() => {
     reconcileAssetUrlRef.current = (oldUrl, newUrl) => {
       if (!oldUrl || !newUrl || oldUrl === newUrl) return;
-      setEntities((prev) => prev.map((e) => {
-        let changed = false;
-        const nextEntity = { ...e };
-        if (e.src === oldUrl) {
-          nextEntity.src = newUrl;
-          changed = true;
-        }
-        const comps = e.components;
-        if (comps && comps.some((c) => ['VideoRenderer', 'AudioSource', 'ImageRenderer'].includes(c.type) && c.src === oldUrl)) {
-          nextEntity.components = comps.map((c) =>
-            ['VideoRenderer', 'AudioSource', 'ImageRenderer'].includes(c.type) && c.src === oldUrl
-              ? { ...c, src: newUrl }
-              : c
-          );
-          changed = true;
-        }
-        return changed ? nextEntity : e;
-      }));
+      rewriteProjectHistory((state) => {
+        const entities = replaceMediaSrc(state.entities, oldUrl, newUrl);
+        return entities === state.entities ? state : { ...state, entities };
+      });
     };
-  }, [setEntities]);
+  }, [rewriteProjectHistory]);
  
   const {
     recordingTrackId,
@@ -427,12 +423,8 @@ export function App() {
     openOrFocusPanel('silenceRemover', 'Silence Remover');
   }, [openOrFocusPanel]);
  
-  // Project explorer renames (Project panel context menu). Media/prefab
-  // renames are in-memory record renames; scripts rename the record too
-  // (the on-disk file follows on the next editor save of that script).
-  const handleRenameMediaAsset = useCallback((assetId, name) => {
-    setMediaAssets((prev) => prev.map((m) => (m.id === assetId ? { ...m, name } : m)));
-  }, [setMediaAssets]);
+  // Project explorer renames (Project panel context menu). The next save
+  // moves the prefab's file to its new name.
   const handleRenamePrefab = useCallback((prefabId, name) => {
     setPrefabs((prev) => prev.map((p) => (p.id === prefabId ? { ...p, name } : p)));
   }, [setPrefabs]);
@@ -588,14 +580,19 @@ export function App() {
   // Autosave — decides WHEN to write projectState to disk (debounce on real
   // document changes, flush on blur/close, honoring Settings > Autosave).
   // Must come after projectState; the save itself runs through requestSave.
-  useProjectAutosave({
+  const settleBeforeLeaving = useProjectAutosave({
     projectFolderHandle,
     projectState,
     requestSave,
+    saveAndSettle,
+    savedSnapshotAtRef,
+    isSaving,
     saveStatus,
     setSaveStatus,
     settings: autosaveSettings,
   });
+  settleBeforeLeavingRef.current = settleBeforeLeaving;
+  useCloseGuard(settleBeforeLeaving);
 
   // A child clip moved out of its parent's range is silently muted / hidden.
   useParentWindowWarning(entities, projectFolderHandle?.path ?? null);

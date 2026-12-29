@@ -305,7 +305,8 @@ export function moveKeyframesDelta(entity, keyframeIds, deltaT, snapFn = (t) => 
 
   let effectiveDelta = deltaT;
   if (minTime + effectiveDelta < 0) {
-    effectiveDelta = -minTime;
+    // A trimmed clip may own keyframes before its start (negative times).
+    effectiveDelta = minTime < 0 ? Math.max(0, deltaT) : -minTime;
   }
 
   const keyframes = entity.keyframes;
@@ -317,7 +318,7 @@ export function moveKeyframesDelta(entity, keyframeIds, deltaT, snapFn = (t) => 
       const list = byField[fieldName] || [];
       const updated = list.map((k) => {
         if (!idSet.has(k.id)) return k;
-        const newTime = Math.max(0, snapFn(k.time + effectiveDelta));
+        const newTime = Math.max(Math.min(0, k.time), snapFn(k.time + effectiveDelta));
         return { ...k, time: newTime };
       });
       nextByField[fieldName] = updated.sort((a, b) => a.time - b.time);

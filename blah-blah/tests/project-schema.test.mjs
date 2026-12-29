@@ -122,7 +122,7 @@ test('project schema — warns about script components pointing at unknown scrip
   assert.ok(warnings.some((warning) => warning.includes('unknown script')));
 });
 
-test('project schema — drops duplicate keyframe ids and clamps bad times', () => {
+test('project schema — drops duplicate keyframe ids and bad times, keeps negative ones', () => {
   const { project, warnings } = validateProjectJson({
     tracks: [track],
     entities: [
@@ -143,9 +143,8 @@ test('project schema — drops duplicate keyframe ids and clamps bad times', () 
   });
 
   const keyframes = project.entities[0].keyframes.Transform.y;
-  assert.deepEqual(keyframes.map((kf) => kf.id), ['kf-1', 'kf-2']);
-  assert.equal(keyframes[0].time, 0);
-  assert.equal(keyframes[1].time, 0);
+  // A clip whose start was trimmed owns keyframes in front of it.
+  assert.deepEqual(keyframes.map((kf) => [kf.id, kf.time]), [['kf-2', -2], ['kf-1', 0]]);
   assert.ok(warnings.some((warning) => warning.includes('duplicate keyframe')));
 });
 

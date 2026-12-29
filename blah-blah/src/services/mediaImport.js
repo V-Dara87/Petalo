@@ -33,12 +33,13 @@
  * EMPTY string for `file.type` instead of a real MIME type, especially
  * for .wav. An empty string fails startsWith() silently, so the file was
  * dropped from `accepted` with no error and no visible reason why. There
- * is now an extension-based fallback (KNOWN_MEDIA_EXTENSIONS) that kicks
+ * is now an extension-based fallback (utils/mediaNames.js) that kicks
  * in whenever `file.type` doesn't already look like video/audio, so a
  * recognized extension is enough even when the platform can't or won't
  * report a MIME type.
  */
 import { enqueuePeakGeneration } from './peakCache.js';
+import { mediaKindOf } from '../utils/mediaNames.js';
 
 const METADATA_TIMEOUT_MS = 6000;
  
@@ -48,16 +49,6 @@ const METADATA_TIMEOUT_MS = 6000;
 // only surface for broken media.
 export const MEDIA_FALLBACK_DURATION = { video: 8, audio: 10, image: 5 };
  
-// Extensions accepted even when the platform reports no (or an
-// unrecognized) MIME type for the file. Kept intentionally generous but
-// unambiguous — every entry here is a real, common container/codec
-// extension for audio or video, never something that could also be a
-// document/script/image file.
-const KNOWN_AUDIO_EXTENSIONS = ['wav', 'mp3', 'ogg', 'aac', 'm4a', 'flac', 'wma', 'aiff', 'aif'];
-const KNOWN_VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'wmv', 'flv'];
- 
-export const KNOWN_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
-
 /** Natural pixel size of an image URL; {} when it can't be decoded. */
 export function probeImageSize(url) {
   return new Promise((resolve) => {
@@ -68,11 +59,6 @@ export function probeImageSize(url) {
   });
 }
 
-function fileExtension(name) {
-  const match = /\.([a-z0-9]+)$/i.exec(name || '');
-  return match ? match[1].toLowerCase() : '';
-}
- 
 /**
  * Classifies a File as 'video' | 'audio' | null, preferring the
  * browser-reported MIME type but falling back to the file extension when
@@ -87,11 +73,8 @@ export function detectMediaKind(file) {
  
   if (type.startsWith('image/')) return 'image';
 
-  const ext = fileExtension(file?.name);
-  if (KNOWN_IMAGE_EXTENSIONS.includes(ext)) return 'image';
-  if (KNOWN_VIDEO_EXTENSIONS.includes(ext)) return 'video';
-  if (KNOWN_AUDIO_EXTENSIONS.includes(ext)) return 'audio';
-  return null;
+  // Extensions count too: the platform often reports no MIME type.
+  return mediaKindOf(file?.name);
 }
  
 /**

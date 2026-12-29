@@ -35,6 +35,18 @@ export function usePrefabScriptActions({
   setScripts,
   projectFolderHandle,
 }) {
+  // Two prefabs with one name would share one file.
+  const uniquePrefabName = (name, folder = null, exceptId = null) => {
+    const taken = new Set(prefabs
+      .filter((p) => p.id !== exceptId && (p.folder || null) === folder)
+      .map((p) => p.name.toLowerCase()));
+    const stem = name.replace(/\.prefab$/i, '');
+    const ext = name.slice(stem.length);
+    let candidate = name;
+    for (let i = 2; taken.has(candidate.toLowerCase()); i += 1) candidate = `${stem} (${i})${ext}`;
+    return candidate;
+  };
+
   // Save a GameObject as a Prefab — captures the root entity and all of its
   // children/descendants in a multi-object hierarchy snapshot.
   const handleSaveAsPrefab = async (entity) => {
@@ -88,7 +100,7 @@ export function usePrefabScriptActions({
 
     const newPrefab = {
       id: `prefab-${crypto.randomUUID()}`,
-      name: `${entity.name}.prefab`,
+      name: uniquePrefabName(`${entity.name}.prefab`),
       type: entity.type,
       rootId: entity.id,
       entities: snapshots,
@@ -162,7 +174,7 @@ export function usePrefabScriptActions({
     const script = scripts.find((s) => s.id === scriptId);
     setScripts((prev) => prev.filter((s) => s.id !== scriptId));
     if (projectFolderHandle && script) {
-      await deleteScriptFileFromFolder(projectFolderHandle, script.name, script.folder || null).catch(
+      await deleteScriptFileFromFolder(projectFolderHandle, script.name).catch(
         () => {}
       );
     }

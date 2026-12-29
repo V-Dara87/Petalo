@@ -137,6 +137,8 @@ export function useComponentCardActions({ selectedEntity, onUpdateEntity, script
     if (!isScriptDragOver) setIsScriptDragOver(true);
   };
  
+  const handleInspectorDragLeave = () => setIsScriptDragOver(false);
+ 
   const handleInspectorDrop = (e) => {
     if (!selectedEntity) return;
     const payload = readDragPayload(e.dataTransfer);
@@ -174,6 +176,7 @@ export function useComponentCardActions({ selectedEntity, onUpdateEntity, script
     // Script drop-onto-inspector state
     isScriptDragOver,
     handleInspectorDragOver,
+    handleInspectorDragLeave,
     handleInspectorDrop,
  
     // Card drag-reorder state + handlers

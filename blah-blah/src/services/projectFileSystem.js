@@ -81,7 +81,10 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 // Real media duration probing (metadata-only, same technique + fallback as
 // the import path) — reused here because reload rebuilds mediaAssets by
 // scanning media/ on disk and must not stamp a placeholder duration.
-import { probeImageSize, KNOWN_IMAGE_EXTENSIONS, probeMediaElementDuration, MEDIA_FALLBACK_DURATION } from './mediaImport';
+import { probeImageSize, probeMediaElementDuration, MEDIA_FALLBACK_DURATION } from './mediaImport';
+import {
+  assignAssetIds, buildMediaIndex, firstFreeName, mediaKindOf, relinkMedia, safeFileName,
+} from '../utils/mediaNames.js';
  
 // ─── Save coordination: per-project lock + "last synced" cache ───────────────
 //
@@ -108,6 +111,8 @@ import { probeImageSize, KNOWN_IMAGE_EXTENSIONS, probeMediaElementDuration, MEDI
 //         whether memory or disk is the newer side — no file timestamps are
 //         used, because the Tauri file adapter's getFile() stamps every File
 //         with "now" instead of the real modification time.
+//         The keys of `prefabs` are also the prefab files this project owns, so
+//         a file left behind by a move, rename or undo can be removed.
 //       - tombstones: script files that were just deleted/renamed, so a stale
 //         snapshot can't resurrect them.
 const projectSyncStates = new WeakMap();
@@ -180,11 +185,21 @@ async function readProjectJsonWithBackup(dirHandle) {
   }
 }
 
-const prefabFileName = (name) => (name.endsWith('.json') ? name : `${name}.prefab.json`);
+const prefabFileName = (name) => {
+  const safe = safeFileName(name) || 'Prefab';
+  return safe.endsWith('.json') ? safe : `${safe}.prefab.json`;
+};
+/** Path inside prefabs/: a prefab in a folder lives in that subfolder. */
+const prefabPath = (name, folder) => (folder ? `${folder}/${prefabFileName(name)}` : prefabFileName(name));
+const splitPrefabPath = (path) => {
+  const at = path.indexOf('/');
+  return at < 0 ? [null, path] : [path.slice(0, at), path.slice(at + 1)];
+};
  
 /**
  * Brings one scripts/<fileName> in line with `code` — but only when memory is
- * genuinely the newer side. Returns nothing; the outcome is the file state.
+ * genuinely the newer side. The outcome is the file state; returns milliseconds
+ * to wait when the file was deleted a moment ago, otherwise nothing.
  *
  *   known   = last code we know matched disk (state.scripts), or undefined
  *   code    = what memory holds
@@ -207,7 +222,10 @@ async function syncScriptFile(scriptsDirHandle, state, fileName, code) {
   if (state) {
     const removedAt = state.tombstones.get(fileName);
     if (removedAt !== undefined) {
-      if (Date.now() - removedAt < SCRIPT_TOMBSTONE_TTL_MS) return;
+      const wait = SCRIPT_TOMBSTONE_TTL_MS - (Date.now() - removedAt);
+      // Not written now. If the script is still there after the wait, the
+      // delete was undone and the file has to come back: tell the caller when.
+      if (wait > 0) return wait;
       state.tombstones.delete(fileName);
     }
   }
@@ -566,6 +584,7 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
       // project.json missing/mangling it) fall back to the default rather
       // than failing to load.
       resolution: sanitizeResolution(schemaProject.resolution),
+      mediaIndex: schemaProject.mediaIndex,
     };
     if (Array.isArray(schemaProject.scriptIndex)) {
       scriptIndex = new Map(
@@ -660,19 +679,36 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
       }
     }
  
+    // Older builds wrote a prefab that is in a folder to the root as well. The
+    // root copy is the newer one; the other is the same prefab, not a second.
+    const rootCopies = new Set();
+    const prefabIds = new Set();
+    prefabEntries.sort((a, b) => Number(Boolean(a.folderName)) - Number(Boolean(b.folderName)));
     for (const { entry, folderName } of prefabEntries) {
       if (entry.kind === 'file' && (entry.name.endsWith('.json') || entry.name.endsWith('.prefab'))) {
+        const path = folderName ? `${folderName}/${entry.name}` : entry.name;
         const file = await entry.getFile();
         const text = await file.text();
         try {
           const prefabObj = JSON.parse(text);
+          const folder = folderName || prefabObj.folder || null;
+          syncState?.prefabs.set(path, text);
+          if (!folderName && folder) rootCopies.add(`${folder}/${entry.name}`);
+          if (folderName && rootCopies.has(path)) continue;
           const isNested = Array.isArray(prefabObj.entities);
+          // Clips on the timeline point at the prefab by id, so it has to be
+          // the one in the file. Copied files can share an id.
+          let id = typeof prefabObj.id === 'string' && prefabObj.id ? prefabObj.id : null;
+          if (!id || prefabIds.has(id)) id = `prefab-${folderName ? `${folderName}-` : ''}${entry.name.replace(/\.[^.]+$/, '')}`;
+          prefabIds.add(id);
+          const { folder: _folder, ...fields } = prefabObj;
           loadedPrefabs.push({
-            id: `prefab-${(folderName ? `${folderName}-` : '')}${entry.name.replace(/\.[^.]+$/, '')}`,
+            ...fields,
+            id,
             name: prefabObj.name || entry.name,
             type: prefabObj.type || 'prefab',
             rootId: prefabObj.rootId ?? null,
-            ...(folderName ? { folder: folderName } : (prefabObj.folder ? { folder: prefabObj.folder } : {})),
+            ...(folder ? { folder } : {}),
             // Same ReactRenderer/CanvasRenderer/MonoBehaviour migration as
             // entities, applied to the prefab's component list(s). Nested
             // prefabs carry an `entities` array (root + children snapshot);
@@ -700,18 +736,8 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
     // Hidden files are never media — and in particular the `.cache/` folder
     // (generated peak files) must never be picked up by a project scan.
     if (!entry.name || entry.name.startsWith('.')) return null;
-    const ext = entry.name.toLowerCase();
-    // Voice takes recorded by older builds were saved as audio-only .webm
-    // (MediaRecorder/Opus) inside media/Recordings/. A bare .webm is normally a
-    // VIDEO container, so without this they reloaded as video assets. Only the
-    // Recordings folder is reclassified — real .webm video elsewhere (e.g. an
-    // export dropped into media/) must stay video. New takes are .wav.
-    const isLegacyRecording = folderName === 'Recordings' && ext.endsWith('.webm');
-    const isVideo = !isLegacyRecording && (ext.endsWith('.mp4') || ext.endsWith('.webm') || ext.endsWith('.mov'));
-    const isAudio = isLegacyRecording || ext.endsWith('.mp3') || ext.endsWith('.wav') || ext.endsWith('.ogg') || ext.endsWith('.aac');
- 
-    const isImage = KNOWN_IMAGE_EXTENSIONS.some((x) => ext.endsWith(`.${x}`));
-    if (!isVideo && !isAudio && !isImage) return null;
+    const kind = mediaKindOf(entry.name, folderName);
+    if (!kind) return null;
  
     // Tauri: stream straight off disk through the asset protocol
     // (HTTP Range requests) instead of slurping the whole file into
@@ -742,20 +768,18 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
     // Tauri) — same technique and fallback the import path uses. Without
     // this, reloading a project would stamp a placeholder on every asset
     // and silently discard the durations import probed correctly.
-    const kind = isImage ? 'image' : isVideo ? 'video' : 'audio';
-    const imageSize = isImage ? await probeImageSize(url) : null;
-    const probedDuration = isImage ? null : await probeMediaElementDuration(url, isVideo);
+    const imageSize = kind === 'image' ? await probeImageSize(url) : null;
+    const probedDuration = kind === 'image' ? null : await probeMediaElementDuration(url, kind === 'video');
     const duration = probedDuration || MEDIA_FALLBACK_DURATION[kind];
  
     return {
-      id: `asset-${(folderName || '')}${entry.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
       name: entry.name,
       type: kind,
       ...imageSize,
       url: url,
       size: size,
       duration,
-      thumbnail: isImage ? '🖼️' : isVideo ? '🎬' : '🎵',
+      thumbnail: { image: '🖼️', video: '🎬', audio: '🎵' }[kind],
       // Absolute on-disk path (Tauri only) — lets the app re-stream or
       // reveal the file without re-importing it.
       ...(entry.path ? { path: entry.path } : {}),
@@ -787,58 +811,16 @@ export async function loadProjectFromDirectory(dirHandle, fallbackTracks = []) {
     const mediaAssets = await Promise.all(
       mediaEntries.map(({ entry, folderName }) => readMediaEntry(entry, folderName))
     );
-    for (const asset of mediaAssets) {
-      if (asset) loadedMedia.push(asset);
-    }
+    const found = mediaAssets.filter(Boolean);
+    const ids = assignAssetIds(found, projectMeta.mediaIndex);
+    found.forEach((asset, i) => loadedMedia.push({ id: ids[i], ...asset }));
   } catch (err) {
     console.warn('Could not read media directory:', err);
   }
  
-  // Reconcile entity src with live media URLs (e.g. convertFileSrc or fresh blobs)
-  if (loadedMedia.length > 0 && Array.isArray(projectMeta.entities)) {
-    const mediaMap = new Map();
-    for (const m of loadedMedia) {
-      mediaMap.set(m.name.toLowerCase(), m.url);
-      const cleanBase = m.name.replace(/\.[^.]+$/, '').toLowerCase();
-      mediaMap.set(cleanBase, m.url);
-    }
- 
-    projectMeta.entities = projectMeta.entities.map((e) => {
-      let freshUrl = null;
-      if (e.src) {
-        let decoded = e.src;
-        try {
-          decoded = decodeURIComponent(e.src);
-        } catch {}
-        const urlParts = decoded.split(/[/\\]/);
-        const lastPart = (urlParts[urlParts.length - 1] || '').toLowerCase();
-        if (mediaMap.has(lastPart)) {
-          freshUrl = mediaMap.get(lastPart);
-        }
-      }
-      if (!freshUrl && e.name) {
-        const cleanName = e.name
-          .replace(/\s*\(Audio\)\s*$/i, '')
-          .replace(/[🎵🎬\s]+$/g, '')
-          .trim()
-          .toLowerCase();
-        if (mediaMap.has(cleanName)) {
-          freshUrl = mediaMap.get(cleanName);
-        }
-      }
- 
-      if (freshUrl) {
-        const updatedComponents = (e.components || []).map((c) => {
-          if (['VideoRenderer', 'AudioSource', 'ImageRenderer'].includes(c.type) && c.src) {
-            return { ...c, src: freshUrl };
-          }
-          return c;
-        });
-        return { ...e, src: freshUrl, components: updatedComponents };
-      }
-      return e;
-    });
-  }
+  // Clips store the URL their file had when they were saved; point them at the
+  // files that are in media/ now.
+  projectMeta.entities = relinkMedia(projectMeta.entities, loadedMedia);
  
   return {
     projectName: projectMeta.name,
@@ -1015,6 +997,8 @@ export async function saveProjectToDirectory(dirHandle, projectStateOrGetter, op
         createdAt: s.createdAt || null,
         origin: s.origin || undefined,
       })),
+      // Which id each imported media file has: scripts refer to media by id.
+      mediaIndex: buildMediaIndex(projectState.mediaAssets),
     });
  
     const projectFingerprint = JSON.stringify(buildProjectJson(0));
@@ -1048,6 +1032,8 @@ export async function saveProjectToDirectory(dirHandle, projectStateOrGetter, op
     // that moment replaced the file on disk, including an edit made in VS Code
     // a moment earlier. Now each file goes through syncScriptFile, which only
     // writes when memory is the newer side (see its comment).
+    let retryAfterMs = 0;
+    const failures = [];
     const scripts = Array.isArray(projectState.scripts) ? projectState.scripts : [];
     if (scripts.length > 0) {
       const scriptsDirHandle = await dirHandle.getDirectoryHandle('scripts', { create: true });
@@ -1065,34 +1051,72 @@ export async function saveProjectToDirectory(dirHandle, projectStateOrGetter, op
         }
       }
       for (const [fileName, script] of byFile) {
+        // One file that cannot be written must not stop the others.
         if (!isSafeChildName(fileName)) {
           console.warn(`Skipped saving script with unsafe file name: ${fileName}`);
           continue;
         }
-        await syncScriptFile(scriptsDirHandle, syncState, fileName, script.code || '');
+        try {
+          const wait = await syncScriptFile(scriptsDirHandle, syncState, fileName, script.code || '');
+          if (wait) retryAfterMs = Math.max(retryAfterMs, wait);
+        } catch (err) {
+          failures.push(`scripts/${fileName}: ${err?.message || err}`);
+        }
       }
     }
  
     // 3. Sync prefabs to prefabs/ folder
-    if (projectState.prefabs && projectState.prefabs.length > 0) {
+    const prefabs = Array.isArray(projectState.prefabs) ? projectState.prefabs : [];
+    const ownedPaths = syncState ? [...syncState.prefabs.keys()] : [];
+    if (prefabs.length > 0 || ownedPaths.length > 0) {
       const prefabsDirHandle = await dirHandle.getDirectoryHandle('prefabs', { create: true });
-      for (const prefab of projectState.prefabs) {
-        const fileName = prefabFileName(prefab.name);
-        if (!isSafeChildName(fileName)) {
-          console.warn(`Skipped saving prefab with unsafe file name: ${fileName}`);
-          continue;
-        }
+      const directoryFor = (folder, create) => (
+        folder ? prefabsDirHandle.getDirectoryHandle(folder, { create }) : prefabsDirHandle
+      );
+      const written = new Set(); // lower case: Windows file names ignore case
+      for (const prefab of prefabs) {
+        const [folder, wantedName] = splitPrefabPath(prefabPath(prefab.name, prefab.folder));
+        // Two prefabs with one name must not overwrite each other.
+        const fileName = await firstFreeName(
+          wantedName.replace(/\.json$/i, ''),
+          (name) => written.has((folder ? `${folder}/${name}.json` : `${name}.json`).toLowerCase()),
+        ).then((name) => `${name}.json`);
+        const path = folder ? `${folder}/${fileName}` : fileName;
+        written.add(path.toLowerCase());
         const text = JSON.stringify(prefab, null, 2);
-        if (skipIfUnchanged && syncState && syncState.prefabs.get(fileName) === text) continue;
-        const prefabFileHandle = await prefabsDirHandle.getFileHandle(fileName, { create: true });
-        const prefabWritable = await prefabFileHandle.createWritable();
-        await prefabWritable.write(text);
-        await prefabWritable.close();
-        if (syncState) syncState.prefabs.set(fileName, text);
+        if (skipIfUnchanged && syncState && syncState.prefabs.get(path) === text) continue;
+        try {
+          const directory = await directoryFor(folder, true);
+          const prefabFileHandle = await directory.getFileHandle(fileName, { create: true });
+          const prefabWritable = await prefabFileHandle.createWritable();
+          await prefabWritable.write(text);
+          await prefabWritable.close();
+          if (syncState) syncState.prefabs.set(path, text);
+        } catch (err) {
+          failures.push(`prefabs/${path}: ${err?.message || err}`);
+        }
+      }
+      // Files of prefabs that were moved, renamed or removed. Only files this
+      // project read or wrote itself, and only once everything else is on disk.
+      if (failures.length === 0) {
+        for (const path of ownedPaths) {
+          if (written.has(path.toLowerCase())) continue;
+          const [folder, fileName] = splitPrefabPath(path);
+          try {
+            await (await directoryFor(folder, false)).removeEntry(fileName);
+          } catch {
+            // Already gone.
+          }
+          syncState.prefabs.delete(path);
+        }
       }
     }
  
-    return true;
+    if (failures.length > 0) {
+      throw new Error(`Some files could not be saved:\n${failures.join('\n')}`);
+    }
+    // `retryAfterMs` > 0: save again then, see syncScriptFile.
+    return { retryAfterMs };
   });
 }
  
@@ -1172,31 +1196,113 @@ export async function renameScriptFile(dirHandle, oldName, newName, scriptCode) 
   });
 }
  
+const mediaNameLocks = new WeakMap();
+
+/** One name decision at a time per project: imports run in parallel. */
+function withMediaNameLock(dirHandle, task) {
+  const run = (mediaNameLocks.get(dirHandle) || Promise.resolve()).then(task, task);
+  mediaNameLocks.set(dirHandle, run.then(() => undefined, () => undefined));
+  return run;
+}
+
+async function fileExists(directory, name) {
+  try {
+    await directory.getFileHandle(name, { create: false });
+    return true;
+  } catch (err) {
+    if (err?.name === 'NotFoundError') return false;
+    throw err;
+  }
+}
+
 /**
- * Save an uploaded media file directly into the media/ folder.
- * Pass `subfolder` (e.g. "Recordings") to nest it inside media/<subfolder>/
- * instead of directly in media/ — used for mic recordings so they land
- * in their own folder on disk, matching the Media tab's folder grouping.
- * Pass `targetName` to write the bytes under a DIFFERENT filename than
- * the File's own name (used by asset replace, which overwrites the
- * existing on-disk copy in place so paths stay stable).
+ * Is `file` already saved as `name` in `directory`? Compares the size and three
+ * samples, so a large video is not read twice.
+ */
+async function isSameFile(directory, name, file) {
+  const SAMPLE = 64 * 1024;
+  const starts = [0, Math.max(0, Math.floor(file.size / 2)), Math.max(0, file.size - SAMPLE)];
+  const wanted = async (at) => new Uint8Array(await file.slice(at, at + SAMPLE).arrayBuffer());
+  const equal = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+  if (isTauri() && directory.path) {
+    const fs = await import('@tauri-apps/plugin-fs');
+    const path = joinPath(directory.path, name);
+    if ((await fs.stat(path)).size !== file.size) return false;
+    const handle = await fs.open(path, { read: true });
+    try {
+      for (const at of starts) {
+        const expected = await wanted(at);
+        const actual = new Uint8Array(expected.length);
+        await handle.seek(at, fs.SeekMode.Start);
+        let filled = 0;
+        while (filled < actual.length) {
+          const n = await handle.read(actual.subarray(filled));
+          if (!n) break;
+          filled += n;
+        }
+        if (filled !== expected.length || !equal(actual, expected)) return false;
+      }
+      return true;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  const existing = await (await directory.getFileHandle(name)).getFile();
+  if (existing.size !== file.size) return false;
+  for (const at of starts) {
+    const actual = new Uint8Array(await existing.slice(at, at + SAMPLE).arrayBuffer());
+    if (!equal(actual, await wanted(at))) return false;
+  }
+  return true;
+}
+
+/**
+ * Save an uploaded media file into media/ (or media/<subfolder>/, used for mic
+ * recordings and imports into an open folder).
+ *
+ * A different file that already has the name is never overwritten: the new one
+ * becomes "name (2).ext". The same file again is not copied a second time
+ * (`reused`). Pass `targetName` to overwrite one file on purpose (asset replace).
+ *
+ * @returns {Promise<{ path: string|null, name: string, reused: boolean }|undefined>}
+ *   `path` is the absolute path in the desktop app, so callers can stream it.
  */
 export async function saveMediaFileToFolder(dirHandle, file, subfolder = null, targetName = null) {
-  if (!dirHandle) return;
+  if (!dirHandle) return undefined;
   await verifyPermission(dirHandle, true);
-  let mediaDirHandle = await dirHandle.getDirectoryHandle('media', { create: true });
-  if (subfolder) {
-    mediaDirHandle = await mediaDirHandle.getDirectoryHandle(subfolder, { create: true });
+  let directory = await dirHandle.getDirectoryHandle('media', { create: true });
+  if (subfolder) directory = await directory.getDirectoryHandle(subfolder, { create: true });
+
+  let name = targetName;
+  let reused = false;
+  if (!name) {
+    name = await withMediaNameLock(dirHandle, async () => {
+      const free = await firstFreeName(safeFileName(file.name) || 'media', async (candidate) => {
+        if (!(await fileExists(directory, candidate))) return false;
+        reused = await isSameFile(directory, candidate, file).catch(() => false);
+        return !reused;
+      });
+      // Reserve it before the next import looks for a name.
+      if (!reused) await directory.getFileHandle(free, { create: true });
+      return free;
+    });
   }
-  const fileName = targetName || file.name;
-  const fileHandle = await mediaDirHandle.getFileHandle(fileName, { create: true });
-  const writable = await fileHandle.createWritable();
-  await writable.write(file);
-  await writable.close();
- 
-  // Tauri: report the on-disk absolute path of the saved copy so callers
-  // can stream it via convertFileSrc instead of keeping a blob in memory.
-  return mediaDirHandle?.path ? joinPath(mediaDirHandle.path, fileName) : null;
+
+  if (!reused) {
+    try {
+      const fileHandle = await directory.getFileHandle(name, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(file);
+      await writable.close();
+    } catch (err) {
+      // Do not leave the empty reserved file behind.
+      if (!targetName) await directory.removeEntry(name).catch(() => {});
+      throw err;
+    }
+  }
+  return { path: directory.path ? joinPath(directory.path, name) : null, name, reused };
 }
  
 // ─── Peak-file cache (.cache/peaks) ──────────────────────────────────────
@@ -1317,61 +1423,51 @@ export async function deleteMediaFileFromFolder(dirHandle, fileName, subfolder =
 }
  
 /**
- * Move a media file between media root and subfolders on disk.
+ * Move a media file between media/ and its subfolders, or rename it (`newName`).
+ * Another file with the name in the target folder is kept: the moved one gets
+ * a number.
+ *
+ * @returns {Promise<{ path: string|null, name: string }|null>} null = not moved
  */
-export async function moveMediaFileOnDisk(dirHandle, fileName, oldFolder = null, newFolder = null, assetPath = null) {
-  if (!dirHandle || !fileName || oldFolder === newFolder) return assetPath;
+export async function moveMediaFileOnDisk(dirHandle, fileName, oldFolder = null, newFolder = null, assetPath = null, newName = fileName) {
+  if (!dirHandle || !fileName) return null;
+  if ((oldFolder || null) === (newFolder || null) && newName === fileName) return null;
  
-  if (isTauri() && dirHandle.path) {
-    try {
-      const { rename, exists, mkdir } = await import('@tauri-apps/plugin-fs');
-      const mediaPath = joinPath(dirHandle.path, 'media');
-      const sourcePath = assetPath || (oldFolder ? joinPath(mediaPath, oldFolder, fileName) : joinPath(mediaPath, fileName));
-      const targetDir = newFolder ? joinPath(mediaPath, newFolder) : mediaPath;
-      const targetPath = joinPath(targetDir, fileName);
- 
-      // Guard: never rename if sourcePath somehow resolved to the whole media folder
-      if (sourcePath === mediaPath || sourcePath === dirHandle.path) {
-        console.error('Refusing to move: sourcePath resolved to directory root');
-        return assetPath;
-      }
- 
-      if (await exists(sourcePath)) {
-        if (!(await exists(targetDir))) {
-          await mkdir(targetDir, { recursive: true });
-        }
-        await rename(sourcePath, targetPath);
-        return targetPath;
-      }
-    } catch (err) {
-      console.warn('Tauri direct move failed, falling back to directory handle:', err);
-    }
-  }
- 
-  try {
-    await verifyPermission(dirHandle, true);
+  await verifyPermission(dirHandle, true);
+  return withMediaNameLock(dirHandle, async () => {
     const mediaDirHandle = await dirHandle.getDirectoryHandle('media', { create: true });
-    const sourceDir = oldFolder
-      ? await mediaDirHandle.getDirectoryHandle(oldFolder, { create: false })
-      : mediaDirHandle;
     const targetDir = newFolder
       ? await mediaDirHandle.getDirectoryHandle(newFolder, { create: true })
       : mediaDirHandle;
+    const freeName = () => firstFreeName(newName, (candidate) => fileExists(targetDir, candidate));
  
-    const sourceFileHandle = await sourceDir.getFileHandle(fileName, { create: false });
-    const file = await sourceFileHandle.getFile();
+    if (isTauri() && dirHandle.path) {
+      const { rename, exists } = await import('@tauri-apps/plugin-fs');
+      const sourcePath = assetPath || joinPath(...[mediaDirHandle.path, oldFolder, fileName].filter(Boolean));
+      if (!(await exists(sourcePath))) {
+        // Its folder was renamed: the file is already where it should be.
+        return (await fileExists(targetDir, newName)) ? { path: joinPath(targetDir.path, newName), name: newName } : null;
+      }
+      const name = await freeName();
+      const path = joinPath(targetDir.path, name);
+      await rename(sourcePath, path);
+      return { path, name };
+    }
  
-    const destFileHandle = await targetDir.getFileHandle(fileName, { create: true });
-    const writable = await destFileHandle.createWritable();
+    const sourceDir = oldFolder
+      ? await mediaDirHandle.getDirectoryHandle(oldFolder, { create: false }).catch(() => null)
+      : mediaDirHandle;
+    if (!sourceDir || !(await fileExists(sourceDir, fileName))) {
+      return (await fileExists(targetDir, newName)) ? { path: null, name: newName } : null;
+    }
+    const file = await (await sourceDir.getFileHandle(fileName)).getFile();
+    const name = await freeName();
+    const writable = await (await targetDir.getFileHandle(name, { create: true })).createWritable();
     await writable.write(file);
     await writable.close();
- 
     await sourceDir.removeEntry(fileName);
-    return targetDir?.path ? joinPath(targetDir.path, fileName) : null;
-  } catch (err) {
-    console.warn(`Could not move ${fileName} on disk:`, err);
-    return assetPath;
-  }
+    return { path: null, name };
+  });
 }
  
 /**
@@ -1474,16 +1570,15 @@ export async function renameFolderInProject(dirHandle, section, oldName, newName
  * Leaves a short-lived tombstone so an autosave that snapshotted state before
  * the delete can't recreate the file.
  */
-export async function deleteScriptFileFromFolder(dirHandle, scriptName, subfolder = null) {
+export async function deleteScriptFileFromFolder(dirHandle, scriptName) {
   if (!dirHandle || !scriptName) return;
   await withProjectLock(dirHandle, async () => {
     const fileName = toScriptFileName(scriptName);
     try {
       await verifyPermission(dirHandle, true);
-      let scriptsDir = await dirHandle.getDirectoryHandle('scripts', { create: false });
-      if (subfolder) {
-        scriptsDir = await scriptsDir.getDirectoryHandle(subfolder, { create: false });
-      }
+      // All scripts are in scripts/ itself; their folders exist only in the
+      // Project panel (scriptIndex).
+      const scriptsDir = await dirHandle.getDirectoryHandle('scripts', { create: false });
       await scriptsDir.removeEntry(fileName);
     } catch (err) {
       console.warn(`Could not remove script ${scriptName} from disk:`, err);
@@ -1511,14 +1606,13 @@ export async function deletePrefabFileFromFolder(dirHandle, prefabName, subfolde
       console.warn(`Could not remove prefab ${prefabName} from disk:`, err);
     }
     const syncState = getSyncState(dirHandle);
-    if (syncState && !subfolder) syncState.prefabs.delete(fileName);
+    syncState?.prefabs.delete(prefabPath(prefabName, subfolder));
   });
 }
  
 /**
  * Write a single prefab file (root prefabs/ or a subfolder). Runs under the
- * project lock; a root-level write also updates the autosave's "last written"
- * cache so the next autosave doesn't redundantly rewrite the same content.
+ * project lock and updates the autosave's "last written" cache, so the next autosave doesn't redundantly rewrite the same content.
  */
 export async function writePrefabFile(dirHandle, prefabName, prefabData, subfolder = null) {
   if (!dirHandle || !prefabName || !prefabData) return;
@@ -1536,7 +1630,7 @@ export async function writePrefabFile(dirHandle, prefabName, prefabData, subfold
       await writable.write(text);
       await writable.close();
       const syncState = getSyncState(dirHandle);
-      if (syncState && !subfolder) syncState.prefabs.set(fileName, text);
+      syncState?.prefabs.set(prefabPath(prefabName, subfolder), text);
     } catch (err) {
       console.warn(`Could not write prefab ${prefabName} to disk:`, err);
     }

@@ -98,10 +98,12 @@ export function useProjectFileActions({
   setSchemaWarning,
   setScreen,
   setMediaAssets,
+  settleBeforeLeaving,
 }) {
   // Handle Project Creation from New Project Modal — a brand new project
   // folder, so it gets a brand new (empty) undo history too.
-  const handleProjectCreated = (result) => {
+  const handleProjectCreated = async (result) => {
+    if (settleBeforeLeaving && !(await settleBeforeLeaving())) return;
     setProjectFolderHandle(result.dirHandle);
     setProjectName(result.projectName);
     setResolution(result.resolution || DEFAULT_RESOLUTION);
@@ -125,6 +127,11 @@ export function useProjectFileActions({
   // Shared by "Open Folder" (hub + in-editor header) — loads a directory
   // handle into the editor and records it as a known/recent project.
   const openProjectFromHandle = useCallback(async (dirHandle) => {
+    // Save the current project first. Before loading, because it may be this
+    // very project that is opened again.
+    if (settleBeforeLeaving && !(await settleBeforeLeaving())) {
+      throw Object.assign(new Error('Stayed in the current project.'), { name: 'AbortError' });
+    }
     const loaded = await loadProjectFromDirectory(dirHandle, INITIAL_TRACKS);
 
     // Trust gate: loading itself only reads files, but EVERY later path
@@ -167,7 +174,7 @@ export function useProjectFileActions({
     // Give the folder its .blahblah file (older projects don't have one yet)
     // so it can be opened by double-click next time.
     ensureProjectFile(dirHandle, loaded.projectName);
-  }, [resetProjectHistoryState]);
+  }, [resetProjectHistoryState, settleBeforeLeaving]);
  
   // Take in project.json after something outside the editor (the CLI, the MCP
   // server, an AI agent, a text editor) rewrote it, WITHOUT resetting undo:
@@ -229,7 +236,7 @@ export function useProjectFileActions({
       try {
         await openProjectFromHandleRef.current(dirHandle);
       } catch (err) {
-        alert(`Failed to open project: ${err.message}`);
+        if (err.name !== 'AbortError') alert(`Failed to open project: ${err.message}`);
       }
     };
 
@@ -368,7 +375,12 @@ export function useProjectFileActions({
         clearTimeout(debounceProjectTimerRef.current);
       }
       debounceProjectTimerRef.current = setTimeout(async () => {
-        if (disposed || isCheckingProjectRef.current) return;
+        if (disposed) return;
+        if (isCheckingProjectRef.current) {
+          // Changed again while the last change is being loaded: look again.
+          handleProjectJsonChanged();
+          return;
+        }
         isCheckingProjectRef.current = true;
         try {
           const changed = await checkProjectJsonForChanges(projectFolderHandle);

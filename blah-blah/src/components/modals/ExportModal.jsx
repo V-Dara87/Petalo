@@ -160,6 +160,8 @@ export function ExportModal({
  
   const previewCanvasRef = useRef(null);
   const abortRef = useRef(false);
+  // Stops the FFmpeg run in progress, if there is one.
+  const stopFfmpegRef = useRef(null);
  
   useEffect(() => {
     if (!isOpen) return;
@@ -291,6 +293,7 @@ export function ExportModal({
     setFxDryPrompt(null);
     if (resolve) resolve(false);
     abortRef.current = true;
+    stopFfmpegRef.current?.().catch((err) => console.warn('Could not stop FFmpeg:', err));
   };
 
   const askAboutFailedInserts = (names) => new Promise((resolve) => {
@@ -398,6 +401,9 @@ export function ExportModal({
     // Set when writing the muxed file straight to disk (Tauri); stays null in
     // the browser, where the output is buffered and downloaded as a Blob.
     let streamedFile = null;
+    // True while FFmpeg writes savePath: a run that stops halfway leaves an
+    // unplayable file there, which is removed below.
+    let ffmpegWriting = false;
     setAudioStatus('idle');
  
     try {
@@ -887,6 +893,8 @@ export function ExportModal({
           profile.begin(isFfmpegEngine ? 'ffmpeg' : 'mux');
           const { remove } = await import('@tauri-apps/plugin-fs');
           const progressFrom = isFfmpegEngine ? 60 : 99;
+          if (abortRef.current) return;
+          ffmpegWriting = true;
           await executeFfmpegExport({
             inputPath: tempIntermediatePath,
             outputPath: savePath,
@@ -898,12 +906,16 @@ export function ExportModal({
             totalDurationSec: exportDuration,
             audioPath: audioWavPath,
             audioGainDb,
+            onStart: (stop) => { stopFfmpegRef.current = stop; },
             onProgress: ({ percent, frame, speed }) => {
+              // Cancelled before FFmpeg was up: stop it now that it runs.
+              if (abortRef.current) { stopFfmpegRef.current?.().catch(() => {}); return; }
               const overall = Math.min(99, progressFrom + Math.round(percent * (99 - progressFrom) / 100));
               setProgress(overall);
               setFfmpegProgressDetail({ frame, speed });
             },
           });
+          ffmpegWriting = false;
  
           try {
             await remove(tempIntermediatePath);
@@ -929,8 +941,12 @@ export function ExportModal({
       profile.finish({ ok: true, outputPath: savePath });
     } catch (err) {
       profile.finish({ ok: false, error: String(err?.message || err) });
-      console.error('Export error:', err);
-      setErrorMessage(`Export failed: ${err.message || err}`);
+      if (abortRef.current) {
+        console.info('Export cancelled.');
+      } else {
+        console.error('Export error:', err);
+        setErrorMessage(`Export failed: ${err.message || err}`);
+      }
       try {
         videoEncoder?.close();
       } catch {
@@ -938,6 +954,7 @@ export function ExportModal({
       }
     } finally {
       ended = true;
+      stopFfmpegRef.current = null;
       if (fxDryResolveRef.current) answerFailedInserts(false);
       // A stream still open here means the export threw before it finished:
       // flush what we can, close the handle and remove the partial file. A
@@ -959,6 +976,7 @@ export function ExportModal({
         }
       };
       await removeTemp(tempIntermediatePath);
+      if (ffmpegWriting) await removeTemp(savePath);
       // After a cancel the audio may still be rendering: not worth waiting for.
       audioJob?.then(() => removeTemp(audioWavPath));
       setAudioDetail(null);

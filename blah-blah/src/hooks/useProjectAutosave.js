@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { getAutosaveMaxWaitMs } from '../services/autosaveSettings';
 import { subscribeDocumentChange } from '../utils/documentChange';
+import { confirmDialog } from '../utils/confirmDialog';
+
+const RETRY_DELAYS_MS = [5000, 10000, 20000, 60000];
  
 /**
  * useProjectAutosave — decides WHEN the project is written to disk.
@@ -31,12 +34,18 @@ import { subscribeDocumentChange } from '../utils/documentChange';
  *  - saveOnBlur    flush a pending change immediately when the window loses
  *                  focus / is hidden / is closing (best effort on close: the OS
  *                  may end the process before async file writes complete).
+ *  - a failed save is tried again by itself (RETRY_DELAYS_MS), so a file that
+ *    was locked for a moment does not leave the last edits only in memory.
  *  - skipUnchanged forwarded to the save (don't rewrite identical project.json
  *                  / prefab files).
  *
  * The first document snapshot seen after a folder is opened or created is
  * treated as "what is on disk" and is not saved: opening a project no longer
  * rewrites it, only real edits do.
+ *
+ * Returns `settleBeforeLeaving`: call it before the project goes away (window
+ * closing, another project opening); it saves, or asks when it cannot. Resolves
+ * to false when the person wants to stay.
  *
  * @param {object} args
  * @param {FileSystemDirectoryHandle|null} args.projectFolderHandle
@@ -50,17 +59,28 @@ export function useProjectAutosave({
   projectFolderHandle,
   projectState,
   requestSave,
+  saveAndSettle,
+  savedSnapshotAtRef,
+  isSaving,
   saveStatus,
   setSaveStatus,
   settings,
 }) {
   const { enabled, delayMs, saveOnBlur, skipUnchanged } = settings;
   const maxWaitMs = getAutosaveMaxWaitMs(delayMs);
-  const { projectName, resolution, tracks, entities, scripts, prefabs } = projectState;
+  const { projectName, resolution, tracks, entities, scripts, prefabs, mediaAssets } = projectState;
+  // Imported, moved and renamed media is part of project.json; a duration or
+  // thumbnail that was just probed is not.
+  const mediaFiles = useMemo(
+    () => (mediaAssets || []).map((a) => `${a.id}|${a.folder || ''}|${a.name}`).join('\n'),
+    [mediaAssets],
+  );
  
   const timerRef = useRef(null);
   // 0 = nothing pending; otherwise when the current burst of unsaved edits began.
   const dirtySinceRef = useRef(0);
+  const lastEditAtRef = useRef(0);
+  const failedSavesRef = useRef(0);
   const baselineHandleRef = useRef(null);
   const skipUnchangedRef = useRef(skipUnchanged);
   skipUnchangedRef.current = skipUnchanged;
@@ -90,11 +110,22 @@ export function useProjectAutosave({
   const saveNow = useCallback(() => {
     clearTimer();
     dirtySinceRef.current = 0;
-    return requestSave({ skipUnchanged: skipUnchangedRef.current }).then(() => {
+    return requestSave({ skipUnchanged: skipUnchangedRef.current }).then((ok) => {
+      if (!ok && baselineHandleRef.current) {
+        // Still unsaved: keep it marked (blur and close flush it) and retry.
+        if (!dirtySinceRef.current) dirtySinceRef.current = Date.now();
+        const delay = RETRY_DELAYS_MS[Math.min(failedSavesRef.current, RETRY_DELAYS_MS.length - 1)];
+        failedSavesRef.current += 1;
+        if (!timerRef.current) timerRef.current = setTimeout(() => saveNowRef.current?.(), delay);
+        return;
+      }
+      failedSavesRef.current = 0;
       // Edits that landed while this save was running are still unsaved.
       if (dirtySinceRef.current) setSaveStatusRef.current?.('unsaved');
     });
   }, [clearTimer, requestSave]);
+  const saveNowRef = useRef(saveNow);
+  saveNowRef.current = saveNow;
  
   // 1) Note that the document changed. Declared before the scheduler effect so
   //    that, within one commit, the flag is set before the scheduler reads it.
@@ -102,17 +133,21 @@ export function useProjectAutosave({
     if (!projectFolderHandle) {
       baselineHandleRef.current = null;
       dirtySinceRef.current = 0;
+      lastEditAtRef.current = 0;
       return;
     }
     if (baselineHandleRef.current !== projectFolderHandle) {
       // First snapshot for this folder = what was just loaded/created.
       baselineHandleRef.current = projectFolderHandle;
       dirtySinceRef.current = 0;
+      lastEditAtRef.current = 0;
+      failedSavesRef.current = 0;
       return;
     }
+    lastEditAtRef.current = Date.now();
     if (!dirtySinceRef.current) dirtySinceRef.current = Date.now();
     markUnsaved();
-  }, [projectFolderHandle, projectName, resolution, tracks, entities, scripts, prefabs, markUnsaved]);
+  }, [projectFolderHandle, projectName, resolution, tracks, entities, scripts, prefabs, mediaFiles, markUnsaved]);
 
   // 1b) Mark dirty from the edit itself. useUndoableState announces every
   //     commit here while the originating event handler is still running, so
@@ -125,14 +160,19 @@ export function useProjectAutosave({
     // Wait for the baseline snapshot of a freshly opened project, so loading
     // never marks it dirty.
     if (baselineHandleRef.current !== projectFolderHandle) return;
+    lastEditAtRef.current = Date.now();
     if (!dirtySinceRef.current) dirtySinceRef.current = Date.now();
     markUnsaved();
-  }), [projectFolderHandle, markUnsaved]);
+    // An update that turns out to change nothing never reaches the effect
+    // below, and would leave the badge on "unsaved".
+    if (enabled && !timerRef.current) timerRef.current = setTimeout(() => saveNowRef.current?.(), delayMs);
+  }), [projectFolderHandle, markUnsaved, enabled, delayMs]);
  
   // 2) Debounce: (re)arm the timer whenever the document or a setting changes.
   useEffect(() => {
     if (!enabled || !projectFolderHandle || !dirtySinceRef.current) return undefined;
  
+    clearTimer(); // the one armed by the edit itself, or a pending retry
     const elapsed = Date.now() - dirtySinceRef.current;
     const wait = Math.max(0, Math.min(delayMs, maxWaitMs - elapsed));
     timerRef.current = setTimeout(() => {
@@ -142,7 +182,7 @@ export function useProjectAutosave({
     return clearTimer;
   }, [
     enabled, projectFolderHandle, delayMs, maxWaitMs,
-    projectName, resolution, tracks, entities, scripts, prefabs,
+    projectName, resolution, tracks, entities, scripts, prefabs, mediaFiles,
     saveNow, clearTimer,
   ]);
  
@@ -168,4 +208,22 @@ export function useProjectAutosave({
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [enabled, saveOnBlur, projectFolderHandle, saveNow]);
+
+  // 4) The project is about to go away.
+  return useCallback(async () => {
+    if (!projectFolderHandle || baselineHandleRef.current !== projectFolderHandle) return true;
+    const isUnsaved = () => lastEditAtRef.current > savedSnapshotAtRef.current;
+    if (!isUnsaved() && !isSaving()) return true;
+    if (!enabled && !isSaving()) {
+      const wantsSave = await confirmDialog('This project has unsaved changes.', { okLabel: 'Save', cancelLabel: "Don't save" });
+      if (!wantsSave) return true;
+    }
+    clearTimer();
+    dirtySinceRef.current = 0;
+    if (await saveAndSettle({ skipUnchanged: skipUnchangedRef.current })) return true;
+    dirtySinceRef.current = Date.now();
+    return confirmDialog('The last changes could not be saved. Continue and lose them?', {
+      okLabel: 'Lose the changes', cancelLabel: 'Go back', danger: true,
+    });
+  }, [projectFolderHandle, enabled, clearTimer, saveAndSettle, savedSnapshotAtRef, isSaving]);
 }

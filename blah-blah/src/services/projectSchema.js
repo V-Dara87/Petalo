@@ -144,14 +144,13 @@ function sanitizeKeyframes(candidate, entityId, warnings) {
           warnings.push(`dropped a keyframe without a valid time on entity "${entityId}".`);
           continue;
         }
-        if (time < 0) {
-          warnings.push(`keyframe on entity "${entityId}" has a negative time; using 0.`);
-        }
+        // Negative times are valid: trimming a clip's start leaves the earlier
+        // keyframes in front of it, and they still shape the motion.
         if (id) seenIds.add(id);
-        kept.push({ ...raw, ...(id ? { id } : {}), time: time < 0 ? 0 : time });
+        kept.push({ ...raw, ...(id ? { id } : {}), time });
         keptCount += 1;
       }
-      if (kept.length > 0) keptFields[field] = kept;
+      if (kept.length > 0) keptFields[field] = kept.sort((a, b) => a.time - b.time);
     }
     if (Object.keys(keptFields).length > 0) result[trackKey] = keptFields;
   }

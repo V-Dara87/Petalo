@@ -11,10 +11,11 @@
  *   packages/**\/tests/*.test.mjs
  *
  * Each file is spawned in its own Node process, exactly as the old explicit
- * list did, and the exit status is non-zero as soon as one file fails.
+ * list did, and the exit status is non-zero when any file fails.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -45,19 +46,34 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const failures = [];
-for (const file of files) {
-  const relative = path.relative(root, file);
-  process.stdout.write(`\n▶ ${relative}\n`);
-  const result = spawnSync(process.execPath, [file], { cwd: root, stdio: 'inherit' });
-  if (result.error) {
-    failures.push({ relative, reason: result.error.message });
-    console.error(`✖ ${relative}: ${result.error.message}`);
-  } else if (result.status !== 0) {
-    failures.push({ relative, reason: `exit ${result.status}` });
-    console.error(`✖ ${relative} failed (exit ${result.status})`);
-  }
+// A few at a time; each file's output is printed in one piece when it is done.
+const PARALLEL = Math.max(1, Math.min(4, availableParallelism() - 1));
+
+function runFile(file) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [file], { cwd: root });
+    const output = [];
+    child.stdout.on('data', (chunk) => output.push(chunk));
+    child.stderr.on('data', (chunk) => output.push(chunk));
+    child.on('error', (err) => resolve({ reason: err.message, output }));
+    child.on('close', (code, signal) => resolve({ reason: code === 0 ? null : `exit ${code ?? signal}`, output }));
+  });
 }
+
+const failures = [];
+const queue = [...files];
+await Promise.all(Array.from({ length: PARALLEL }, async () => {
+  while (queue.length > 0) {
+    const file = queue.shift();
+    const relative = path.relative(root, file);
+    const { reason, output } = await runFile(file);
+    process.stdout.write(`\n▶ ${relative}\n${Buffer.concat(output).toString('utf8')}`);
+    if (reason) {
+      failures.push({ relative, reason });
+      console.error(`✖ ${relative} failed (${reason})`);
+    }
+  }
+}));
 
 console.log('');
 if (failures.length > 0) {

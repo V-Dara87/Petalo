@@ -111,8 +111,23 @@ export function useUndoableState(initialState) {
     setHistory({ past: [], present: newState, future: [], stamp: { at: 0, key: null } });
   }, []);
 
+  // Apply a correction to the present AND to every undo/redo entry, without
+  // adding a step: a media file that moved on disk must not go missing again
+  // on Ctrl+Z. `fix` returns its argument when there is nothing to change.
+  const rewrite = useCallback((fix) => {
+    setHistory((prev) => {
+      const past = prev.past.map(fix);
+      const present = fix(prev.present);
+      const future = prev.future.map(fix);
+      const same = present === prev.present
+        && past.every((v, i) => v === prev.past[i]) && future.every((v, i) => v === prev.future[i]);
+      return same ? prev : { ...prev, past, present, future };
+    });
+  }, []);
+
   return {
     present: history.present,
+    rewrite,
     set,
     undo,
     redo,

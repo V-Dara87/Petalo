@@ -5,7 +5,8 @@ import {
   moveMediaFileOnDisk,
 } from '../services/projectFileSystem';
 import { probeFileDuration, MEDIA_FALLBACK_DURATION, detectMediaKind, probeImageSize } from '../services/mediaImport';
-import { isTauri } from '../services/tauriFsAdapter';
+import { safeFileName } from '../utils/mediaNames';
+import { showNotice } from '../utils/notice';
 import {
   setPeakProjectDirectory,
   setMediaAssetsSource,
@@ -14,6 +15,12 @@ import {
   resetPeakStatusForAsset,
   deletePeaksForAsset,
 } from '../services/peakCache';
+
+/** URL that streams a file from disk (desktop app only). */
+async function fileUrl(path) {
+  const { convertFileSrc } = await import('@tauri-apps/api/core');
+  return convertFileSrc(path);
+}
 
 /** Releases a blob URL; Tauri's asset:// URLs are not owned by the browser. */
 function revokeBlobUrl(url) {
@@ -57,7 +64,7 @@ function revokeBlobUrl(url) {
  * URL is re-pointed at the on-disk copy via convertFileSrc (HTTP Range
  * streaming instead of holding the whole file in memory as a blob), and
  * the temporary blob URL used to probe it is revoked. saveMediaFileToFolder
- * returns the saved absolute path so this works even when the imported
+ * returns the saved absolute path (and final name) so this works even when the imported
  * file was never readable as a blob.
  */
 export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}) {
@@ -99,40 +106,41 @@ export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}
   // playback after a reload.
   const handleAddMediaAsset = async (asset, originalFile = null) => {
     setMediaAssets(prev => [asset, ...prev]);
-    if (projectFolderHandle && originalFile) {
-      const savedPath = await saveMediaFileToFolder(projectFolderHandle, originalFile, asset.folder || null).catch(() => null);
-      // Tauri: swap the in-memory blob for a streamed URL of the copy now
-      // sitting in media/, and free the blob (it was only for probing).
-      if (savedPath) {
-        const { convertFileSrc } = await import('@tauri-apps/api/core');
-        const diskUrl = convertFileSrc(savedPath);
-        const diskAsset = { ...asset, url: diskUrl, path: savedPath };
-        setMediaAssets(prev => prev.map(a => a.id === asset.id ? diskAsset : a));
-        // Now that the file is on disk with a real path, background peak
-        // generation can actually run for it.
-        enqueuePeakGeneration(diskAsset);
-        // Backstop for any OTHER caller that doesn't use this function's
-        // return value (see the doc comment above) — re-points any
-        // entity/component that somehow still references the stale blob
-        // URL. The PRIMARY fix is the return value below: the voice
-        // recording handler now awaits this call and builds the timeline
-        // clip from the returned URL directly, so the clip never points
-        // at the stale blob URL in the first place. This used to be the
-        // only fix attempted, but it ran too late — by the time it fired,
-        // handleAddMediaToTimeline had already created the clip from the
-        // ORIGINAL asset object (a separate in-memory copy whose .url
-        // was never mutated), so there was nothing yet to reconcile. This
-        // is the actual reason recorded clips — trimmed or not — lost
-        // their audio after a reload: not that reconciliation was
-        // missing, but that it ran after the clip it needed to fix
-        // already existed with the wrong URL baked in.
-        if (onReconcileAssetUrl) {
-          onReconcileAssetUrl(asset.url, diskUrl);
-        }
-        return diskUrl;
-      }
+    if (!projectFolderHandle || !originalFile) return asset.url;
+
+    let saved;
+    try {
+      saved = await saveMediaFileToFolder(projectFolderHandle, originalFile, asset.folder || null);
+    } catch (err) {
+      console.error('Could not copy media into the project:', err);
+      showNotice(`"${asset.name}" could not be copied into the project folder. It will be missing after a restart. (${err?.message || err})`, { durationMs: 9000 });
+      return asset.url;
     }
-    return asset.url;
+    if (!saved) return asset.url;
+
+    // The same file is in this folder already: keep the one library entry.
+    const existing = saved.reused
+      ? mediaAssetsRef.current.find((a) => a.id !== asset.id && a.name === saved.name && (a.folder || null) === (asset.folder || null))
+      : null;
+    if (existing) {
+      setMediaAssets((prev) => prev.filter((a) => a.id !== asset.id));
+      onReconcileAssetUrl?.(asset.url, existing.url);
+      return existing.url;
+    }
+
+    // Tauri: swap the in-memory blob for a streamed URL of the copy now
+    // sitting in media/, and free the blob (it was only for probing).
+    const diskUrl = saved.path ? await fileUrl(saved.path) : asset.url;
+    const diskAsset = { ...asset, name: saved.name, url: diskUrl, ...(saved.path ? { path: saved.path } : {}) };
+    setMediaAssets(prev => prev.map(a => a.id === asset.id ? { ...a, name: diskAsset.name, url: diskUrl, ...(saved.path ? { path: saved.path } : {}) } : a));
+    // Now that the file is on disk with a real path, background peak
+    // generation can actually run for it.
+    if (saved.path) enqueuePeakGeneration(diskAsset);
+    // For callers that already made a clip from `asset` (a drop on the
+    // timeline): re-point it, in the undo history too. Callers that place the
+    // clip afterwards (voice recording) use the returned URL instead.
+    onReconcileAssetUrl?.(asset.url, diskUrl);
+    return diskUrl;
   };
  
   const handleRemoveMediaAsset = async (assetId) => {
@@ -140,7 +148,9 @@ export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}
     setMediaAssets((prev) => prev.filter((a) => a.id !== assetId));
     // The asset is gone from every consumer; free its blob-backed object URL.
     revokeBlobUrl(asset?.url);
-    if (projectFolderHandle && asset) {
+    // Another library entry may still use the same file.
+    const isShared = asset?.path && mediaAssets.some((a) => a.id !== assetId && a.path === asset.path);
+    if (projectFolderHandle && asset && !isShared) {
       // Delete the generated peak file first, while the media file is still
       // on disk for the size/mtime-based name to resolve.
       await deletePeaksForAsset(asset);
@@ -155,39 +165,46 @@ export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}
     }
   };
  
+  // Move or rename an asset's file and keep every clip that plays it connected.
+  const relocateMediaAsset = async (assetId, { folder, name }) => {
+    const asset = mediaAssets.find((a) => a.id === assetId);
+    if (!asset) return;
+    const patch = (fields) => setMediaAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, ...fields } : a)));
+    patch({ folder, name });
+    if (!projectFolderHandle) return;
+    try {
+      const moved = await moveMediaFileOnDisk(
+        projectFolderHandle, asset.name, asset.folder || null, folder, asset.path || null, name,
+      );
+      if (!moved) return;
+      const url = moved.path ? await fileUrl(moved.path) : asset.url;
+      patch({ name: moved.name, url, ...(moved.path ? { path: moved.path } : {}) });
+      onReconcileAssetUrl?.(asset.url, url);
+    } catch (err) {
+      console.error('Could not move media file:', err);
+      patch({ folder: asset.folder || null, name: asset.name });
+      showNotice(`"${asset.name}" could not be moved: ${err?.message || err}`, { durationMs: 6000 });
+    }
+  };
+
   // Reassign an asset's folder (null = root media folder). Used by the
   // Project panel folder drag-and-drop.
-  const handleMoveMediaAsset = async (assetId, targetFolderName) => {
+  const handleMoveMediaAsset = (assetId, targetFolderName) => {
     const asset = mediaAssets.find((a) => a.id === assetId);
-    setMediaAssets((prev) =>
-      prev.map((a) => (a.id === assetId ? { ...a, folder: targetFolderName || null } : a))
-    );
-    if (projectFolderHandle && asset) {
-      const newPath = await moveMediaFileOnDisk(
-        projectFolderHandle,
-        asset.name,
-        asset.folder || null,
-        targetFolderName || null,
-        asset.path || null
-      ).catch(() => null);
-      if (newPath) {
-        let newUrl = null;
-        if (isTauri()) {
-          const { convertFileSrc } = await import('@tauri-apps/api/core');
-          newUrl = convertFileSrc(newPath);
-        }
-        setMediaAssets((prev) =>
-          prev.map((a) =>
-            a.id === assetId
-              ? { ...a, path: newPath, ...(newUrl ? { url: newUrl } : {}) }
-              : a
-          )
-        );
-        if (newUrl && onReconcileAssetUrl && asset.url) {
-          onReconcileAssetUrl(asset.url, newUrl);
-        }
-      }
-    }
+    return asset ? relocateMediaAsset(assetId, { folder: targetFolderName || null, name: asset.name }) : undefined;
+  };
+
+  // Rename the file too, or the old name comes back when the project is
+  // reopened. The extension stays: it says what kind of file it is.
+  const handleRenameMediaAsset = (assetId, newName) => {
+    const asset = mediaAssets.find((a) => a.id === assetId);
+    if (!asset) return undefined;
+    const ext = /\.[^.]+$/.exec(asset.name)?.[0] || '';
+    const typed = safeFileName(newName);
+    const stem = ext && typed.toLowerCase().endsWith(ext.toLowerCase()) ? typed.slice(0, -ext.length) : typed;
+    const name = `${stem}${ext}`;
+    if (!stem || name === asset.name) return undefined;
+    return relocateMediaAsset(assetId, { folder: asset.folder || null, name });
   };
  
   // Replace the underlying file of an existing asset. The id is preserved
@@ -225,10 +242,12 @@ export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}
     // asset's existing filename) so paths already referencing it stay
     // valid — saveMediaFileToFolder takes an explicit target name.
     if (projectFolderHandle) {
-      const savedPath = await saveMediaFileToFolder(projectFolderHandle, newFile, asset.folder || null, asset.name).catch(() => null);
-      if (savedPath) {
-        const { convertFileSrc } = await import('@tauri-apps/api/core');
-        const replaced = { ...asset, type: kind, ...imageSize, duration, size: newFile.size, url: convertFileSrc(savedPath), path: savedPath };
+      const saved = await saveMediaFileToFolder(projectFolderHandle, newFile, asset.folder || null, asset.name).catch((err) => {
+        showNotice(`"${asset.name}" could not be replaced on disk: ${err?.message || err}`, { durationMs: 6000 });
+        return null;
+      });
+      if (saved?.path) {
+        const replaced = { ...asset, type: kind, ...imageSize, duration, size: newFile.size, url: await fileUrl(saved.path), path: saved.path };
         setMediaAssets(prev => prev.map(a => a.id === assetId ? replaced : a));
         // The temporary blob URL is replaced by the asset:// URL above.
         setTimeout(() => revokeBlobUrl(replacementUrl), 1000);
@@ -246,6 +265,7 @@ export function useMediaAssets({ projectFolderHandle, onReconcileAssetUrl } = {}
     handleAddMediaAsset,
     handleRemoveMediaAsset,
     handleMoveMediaAsset,
+    handleRenameMediaAsset,
     handleReplaceMediaAsset,
   };
 }

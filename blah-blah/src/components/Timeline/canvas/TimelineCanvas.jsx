@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, startTransition, Profiler } from 'react';
+import { flushSync } from 'react-dom';
 import { perfBegin, perfEnd, perfTime, perfProfilerOnRender } from '../../../utils/perfLog';
 import { Scissors, Copy, ClipboardPaste, ArrowLeftToLine, Unlink, Link2, MessageSquarePlus, Sparkles, Flag } from 'lucide-react';
 import { addNoteAt } from '../../../hooks/notesStore';
@@ -8,14 +9,14 @@ import { buildTimelineScene, CLIP_ZONES, isPhraseZone, fadeComponentOf, cueFlags
 import { getSubtitleTrack, replaceSubtitleTrack, movePhrase, resizePhrase } from '../../../utils/subtitlePhraseEdit';
 import { readTimelineTheme, drawTimelineScene, waveformRectFor, wantsWaveform, cursorForZone } from './drawTimeline';
 import { waveformWindowFor } from '../../../utils/waveformResolution';
-import { cuesOf, moveCueById, shiftCues, uniqueCueName, withCue } from '../../../engine/cues';
+import { cuesOf, moveCueById, uniqueCueName, withCue } from '../../../engine/cues';
 import { computeDuckingByTrack } from '../../../engine/audioRenderPlan';
 import { getWaveformPeaks } from '../../../utils/audioWaveform';
 import { subscribePeaksUpdated } from '../../../services/peakCache';
 import { subscribeThemeChanges } from '../../../services/themeSettings';
 import { usePlaybackStore } from '../../../hooks/PlaybackContext';
 import { applyEdgeAutoScroll } from '../../../utils/timelineAutoScroll';
-import { computeTrimmedOffset } from '../../../utils/mediaOffset';
+import { maxExtendLeft, moveClipStart } from '../../../utils/clipSlice';
 import { isVideoEntity, isAudioEntity, isTransitionClipEntity } from '../../../engine/ecs';
 import { ContextMenu } from '../../shared/ContextMenu';
 import { hasClipboardClips } from '../../../utils/clipClipboard';
@@ -218,7 +219,7 @@ function quantiseWindowSec(value) {
  *   - `startTrimDrag` (TRIM_LEFT/TRIM_RIGHT) re-implements ClipItem.jsx's
  *     `handleLeftTrimPointerDown`/`handleRightTrimPointerDown` verbatim: the
  *     same snapping via `getSnappedTime`, the same 0.2s minimum duration, and
- *     the same `computeTrimmedOffset` adjustment to a left-trimmed clip's
+ *     the same `moveClipStart` adjustment to a left-trimmed clip's
  *     VideoRenderer/AudioSource `mediaOffset` so the in-point stays correct
  *     after the edge moves. Updates are coalesced to one `onUpdateClip` per
  *     animation frame and flushed on release, same as the move drag.
@@ -946,7 +947,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
    * handlePointerDown; `event` is the originating pointerdown event.
    */
   const startMoveDrag = useCallback((event, hit) => {
-    const { tracks: currentTracks, clips: currentClips, selectedIds: currentSelectedIds, pixelsPerSecond: pps } = latestRef.current;
+    const { tracks: currentTracks, selectedIds: currentSelectedIds, pixelsPerSecond: pps } = latestRef.current;
+    let currentClips = latestRef.current.clips;
     const clip = hit.item.clip;
     perfBegin('clip move drag');
     if (!clip || !pps) return;
@@ -959,12 +961,14 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     let isAltDuplicate = false;
     let dupIds = [];
     if (event.altKey && event.shiftKey && onDuplicateClips) {
-      const newIds = onDuplicateClips([clip.id]);
-      if (!newIds || newIds.length === 0) return;
+      // Flushed, so the copies are in `latestRef` before the drag collects the
+      // clips it moves.
+      let newIds = [];
+      flushSync(() => { newIds = onDuplicateClips([clip.id], { inPlace: true }) || []; });
+      if (newIds.length === 0) return;
       isAltDuplicate = true;
       dupIds = newIds;
-      const parkUpdates = newIds.map((newId) => ({ id: newId, updates: { startTime: clip.startTime } }));
-      if (parkUpdates.length > 0 && onUpdateClips) onUpdateClips(parkUpdates);
+      currentClips = latestRef.current.clips;
     }
 
     // Selection is deliberately NOT touched here. Selecting the pressed clip
@@ -1143,11 +1147,15 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       window.removeEventListener('keydown', onKeyDown);
     };
 
+    // Children go with the pressed clip's copy, which is first.
+    const dropDuplicates = () => onUpdateClip?.(dupIds[0], { _delete: true });
+
     // Esc cancels the gesture: nothing is committed, so every clip stays
     // exactly where it was before the drag.
     const onKeyDown = (keyEvent) => {
       if (keyEvent.key !== 'Escape') return;
       keyEvent.preventDefault();
+      if (isAltDuplicate) dropDuplicates();
       if (ctrlParentBadge) {
         ctrlParentBadge.remove();
         ctrlParentBadge = null;
@@ -1180,9 +1188,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         onToggleSelect?.(clip.id);
       }
 
-      if (isAltDuplicate && !draggedMoved) {
-        dupIds.forEach((id) => onUpdateClip?.(id, { _delete: true }));
-      }
+      if (isAltDuplicate && !draggedMoved) dropDuplicates();
 
       dragActiveRef.current = false;
       // Exactly one commit for the whole gesture, and therefore one Undo step.
@@ -1266,25 +1272,19 @@ export const TimelineCanvas = memo(function TimelineCanvas({
 
         const batchUpdates = trimClips.map((c) => {
           // Each clip stops on its own at 0s and at the 0.2s minimum length.
+          // Media also stops where its file starts: going further would shift
+          // the content against the timeline.
+          const parent = c.parentId ? currentClips.find((p) => p.id === c.parentId) : null;
           const maxDelta = Math.max(0, c.duration - 0.2);
-          const appliedDelta = Math.min(maxDelta, Math.max(-c.startTime, delta));
-          const updatedComps = c.components?.map((comp) => {
-            if (comp.type === 'VideoRenderer' || comp.type === 'AudioSource') {
-              return {
-                ...comp,
-                mediaOffset: computeTrimmedOffset(comp.mediaOffset || 0, appliedDelta, comp.speed || 1),
-              };
-            }
-            return comp;
-          });
+          const minDelta = Math.max(-c.startTime, -maxExtendLeft(c, parent));
+          const appliedDelta = Math.min(maxDelta, Math.max(minDelta, delta));
           return {
             id: c.id,
             updates: {
               startTime: c.startTime + appliedDelta,
               duration: c.duration - appliedDelta,
-              components: updatedComps || c.components,
-              // A Cue marks a moment of the video: it stays put on the timeline.
-              ...(c.cues ? { cues: shiftCues(c.cues, appliedDelta) } : {}),
+              // Content, keyframes, Cues and subtitles stay put on the timeline.
+              ...moveClipStart(c, appliedDelta, parent),
             },
           };
         });

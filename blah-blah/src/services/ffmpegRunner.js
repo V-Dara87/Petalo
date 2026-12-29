@@ -51,10 +51,12 @@ export async function getFfmpegVersion() {
  * @param {object} [options]
  * @param {(progress: { line: string, key?: string, value?: string, session_id: string }) => void} [options.onProgress]
  *        Optional callback invoked for each line of stdout emitted by FFmpeg (e.g. from `-progress pipe:1`).
+ * @param {(cancel: () => Promise<void>) => void} [options.onStart]
+ *        Receives a function that stops this run; the run then rejects.
  * @returns {Promise<string>} Full stdout output on success.
  * @throws {Error} on non-zero exit or execution failure.
  */
-export async function runFfmpeg(args = [], { onProgress } = {}) {
+export async function runFfmpeg(args = [], { onProgress, onStart } = {}) {
   if (!isTauri()) {
     throw new Error('FFmpeg sidecar is only supported when running inside the Tauri desktop app.');
   }
@@ -82,6 +84,7 @@ export async function runFfmpeg(args = [], { onProgress } = {}) {
     }
 
     const { invoke } = await import('@tauri-apps/api/core');
+    onStart?.(async () => { await invoke('cancel_process', { sessionId }); });
     const result = await invoke('run_ffmpeg', {
       args: args.map(String),
       sessionId,

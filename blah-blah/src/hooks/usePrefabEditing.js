@@ -70,8 +70,8 @@ export function usePrefabEditing({
     setProjectHistoryState: (updater) => {
       if (typeof updater === 'function') {
         const next = updater({ tracks, entities: prefabEntities });
-        if (next.tracks) setTracks(next.tracks);
-        if (next.entities) setPrefabEntitiesWithDirty(next.entities);
+        if (next.tracks && next.tracks !== tracks) setTracks(next.tracks);
+        if (next.entities && next.entities !== prefabEntities) setPrefabEntitiesWithDirty(next.entities);
       }
     },
     selectedEntityId,

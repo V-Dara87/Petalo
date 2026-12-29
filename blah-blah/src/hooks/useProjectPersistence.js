@@ -68,6 +68,9 @@ export function useProjectPersistence({ getProjectState, onNeedNewProject }) {
   folderHandleRef.current = projectFolderHandle;
  
   const inFlightRef = useRef(null); // Promise of the running save, or null
+  // When the state that was last written successfully was read.
+  const savedSnapshotAtRef = useRef(0);
+  const requestSaveRef = useRef(null);
   const queuedRef = useRef(null);   // options of the one coalesced follow-up save, or null
  
   // Runs one save. Never rejects: failures are reported through saveStatus
@@ -79,14 +82,25 @@ export function useProjectPersistence({ getProjectState, onNeedNewProject }) {
  
     const promise = (async () => {
       setSaveStatus('saving');
+      let snapshotAt = 0;
       try {
-        await saveProjectToDirectory(
+        const result = await saveProjectToDirectory(
           handle,
           // Evaluated by saveProjectToDirectory only once it owns the project
           // lock, so the snapshot is never older than a direct file write.
-          () => getProjectStateRef.current(),
+          () => {
+            snapshotAt = Date.now();
+            return getProjectStateRef.current();
+          },
           { force: !!options.force, skipUnchanged: options.skipUnchanged !== false }
         );
+        savedSnapshotAtRef.current = snapshotAt;
+        // A script whose delete was undone right away is written a bit later.
+        if (result?.retryAfterMs > 0) {
+          setTimeout(() => {
+            if (folderHandleRef.current === handle) requestSaveRef.current?.();
+          }, result.retryAfterMs + 50);
+        }
         // A different folder may have been opened while we were saving.
         if (folderHandleRef.current === handle) setSaveStatus('saved');
         setSaveError(null);
@@ -104,9 +118,13 @@ export function useProjectPersistence({ getProjectState, onNeedNewProject }) {
               try {
                 await saveProjectToDirectory(
                   handle,
-                  () => getProjectStateRef.current(),
+                  () => {
+                    snapshotAt = Date.now();
+                    return getProjectStateRef.current();
+                  },
                   { force: true, skipUnchanged: false, ignoreConflict: true }
                 );
+                savedSnapshotAtRef.current = snapshotAt;
                 if (folderHandleRef.current === handle) setSaveStatus('saved');
                 setSaveError(null);
                 return true;
@@ -158,7 +176,19 @@ export function useProjectPersistence({ getProjectState, onNeedNewProject }) {
     }
     return startSave({ ...options, manual: false });
   }, [startSave]);
- 
+  requestSaveRef.current = requestSave;
+
+  /**
+   * Save and wait until nothing is being written any more, follow-up saves
+   * included. Resolves to whether the last save succeeded. For the moments
+   * after which there is no later: closing the window, opening another project.
+   */
+  const saveAndSettle = useCallback(async (options) => {
+    let ok = await requestSave(options);
+    while (inFlightRef.current) ok = await inFlightRef.current;
+    return ok;
+  }, [requestSave]);
+
   // Save Project to Disk manually
   const handleSaveProjectToDisk = useCallback(async () => {
     if (!folderHandleRef.current) {
@@ -183,5 +213,8 @@ export function useProjectPersistence({ getProjectState, onNeedNewProject }) {
     setSchemaWarning,
     handleSaveProjectToDisk,
     requestSave,
+    saveAndSettle,
+    savedSnapshotAtRef,
+    isSaving: useCallback(() => inFlightRef.current !== null, []),
   };
 }

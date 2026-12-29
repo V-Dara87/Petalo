@@ -233,6 +233,7 @@ export async function executeFfmpegExport({
   audioPath = null,
   audioGainDb = 0,
   onProgress,
+  onStart,
 }) {
   const args = buildFfmpegExportArgs({
     inputPath,
@@ -289,7 +290,7 @@ export async function executeFfmpegExport({
     });
   };
 
-  return await runFfmpeg(args, { onProgress: handleRawProgress });
+  return await runFfmpeg(args, { onProgress: handleRawProgress, onStart });
 }
 
 export { isTauri, isFfmpegAvailable };

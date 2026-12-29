@@ -162,6 +162,7 @@ export const UnityInspector = memo(function UnityInspector({
     toggleCompCategory,
     isScriptDragOver,
     handleInspectorDragOver,
+    handleInspectorDragLeave,
     handleInspectorDrop,
     dragOverCompType,
     handleCardDragStart,
@@ -441,7 +442,7 @@ export const UnityInspector = memo(function UnityInspector({
       className={`inspector-sidebar${isScriptDragOver ? ' script-drop-zone' : ''}`}
       onDragOver={handleInspectorDragOver}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setIsScriptDragOver(false);
+        if (e.currentTarget === e.target) handleInspectorDragLeave();
       }}
       onDrop={handleInspectorDrop}
     >

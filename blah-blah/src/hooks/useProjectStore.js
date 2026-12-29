@@ -5,6 +5,12 @@ import { useEntityActions } from './useEntityActions';
 import { usePrefabScriptActions } from './usePrefabScriptActions';
 import { useProjectFileActions } from './useProjectFileActions';
  
+/** Replace one slice; an update that changes nothing keeps `prev` (no undo step). */
+function withSlice(prev, key, updater) {
+  const next = typeof updater === 'function' ? updater(prev[key]) : updater;
+  return next === prev[key] ? prev : { ...prev, [key]: next };
+}
+
 /**
  * useProjectStore — project *content* state + every handler that edits it.
  *
@@ -59,6 +65,7 @@ export function useProjectStore({
   setMediaAssets,
   mediaAssets,
   getPlaybackTime,
+  settleBeforeLeaving,
 }) {
   // Undo/Redo: entities, tracks, scripts & prefabs live together in one
   // history stack so a single Ctrl+Z reverts the last logical edit across
@@ -70,37 +77,26 @@ export function useProjectStore({
     undo,
     redo,
     reset: resetProjectHistoryState,
+    rewrite: rewriteProjectHistory,
     canUndo,
     canRedo,
   } = useUndoableState({ entities: [], tracks: INITIAL_TRACKS, scripts: [], prefabs: [] });
   const { entities, tracks, scripts, prefabs } = projectHistoryState;
  
   const setEntities = useCallback((updater, options) => {
-    setProjectHistoryState((prev) => ({
-      ...prev,
-      entities: typeof updater === 'function' ? updater(prev.entities) : updater,
-    }), options);
+    setProjectHistoryState((prev) => withSlice(prev, 'entities', updater), options);
   }, [setProjectHistoryState]);
  
   const setTracks = useCallback((updater, options) => {
-    setProjectHistoryState((prev) => ({
-      ...prev,
-      tracks: typeof updater === 'function' ? updater(prev.tracks) : updater,
-    }), options);
+    setProjectHistoryState((prev) => withSlice(prev, 'tracks', updater), options);
   }, [setProjectHistoryState]);
  
   const setScripts = useCallback((updater, options) => {
-    setProjectHistoryState((prev) => ({
-      ...prev,
-      scripts: typeof updater === 'function' ? updater(prev.scripts) : updater,
-    }), options);
+    setProjectHistoryState((prev) => withSlice(prev, 'scripts', updater), options);
   }, [setProjectHistoryState]);
  
   const setPrefabs = useCallback((updater, options) => {
-    setProjectHistoryState((prev) => ({
-      ...prev,
-      prefabs: typeof updater === 'function' ? updater(prev.prefabs) : updater,
-    }), options);
+    setProjectHistoryState((prev) => withSlice(prev, 'prefabs', updater), options);
   }, [setProjectHistoryState]);
  
   const prefabScriptActions = usePrefabScriptActions({
@@ -142,6 +138,7 @@ export function useProjectStore({
     setSchemaWarning,
     setScreen,
     setMediaAssets,
+    settleBeforeLeaving,
   });
  
   // Apply JSON state to Project. Editing/pasting Project JSON is a single
@@ -188,6 +185,8 @@ export function useProjectStore({
     setTracks,
     setScripts,
     setPrefabs,
+    // fix-up of every history entry, without an undo step
+    rewriteProjectHistory,
     // undo/redo
     undo,
     redo,
