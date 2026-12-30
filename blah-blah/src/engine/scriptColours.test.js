@@ -2,14 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
 import { javascript } from '@codemirror/lang-javascript';
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { colourChange, findColourTargetAt, findColourTargets, isHexColour, writeColour } from './scriptColours.js';
 
-function stateOf(code) {
-  const state = EditorState.create({ doc: code, extensions: [javascript({ jsx: true, typescript: true })] });
-  ensureSyntaxTree(state, state.doc.length, 5000);
-  return state;
+/** `state` with its code parsed to the end. */
+function parsed(state) {
+  // A state only holds what was parsed in 20 ms, which a busy computer does not
+  // always finish. An empty update takes over the rest.
+  for (let i = 0; i < 50; i += 1) {
+    ensureSyntaxTree(state, state.doc.length, 5000);
+    state = state.update({}).state;
+    if (syntaxTreeAvailable(state)) return state;
+  }
+  throw new Error('The code was not parsed in time.');
 }
+const stateOf = (code) => parsed(EditorState.create({ doc: code, extensions: [javascript({ jsx: true, typescript: true })] }));
 /** The `#rrggbb` texts that get a swatch in `code`. */
 const colours = (code) => findColourTargets(stateOf(code)).map((t) => t.text);
 
@@ -111,8 +118,7 @@ test('rewriting a colour never leaves a syntax error behind', () => {
     for (const target of findColourTargets(state)) {
       const change = colourChange(target, next);
       if (!change) continue;
-      state = state.update({ changes: change }).state;
-      ensureSyntaxTree(state, state.doc.length, 5000);
+      state = parsed(state.update({ changes: change }).state);
       assert.equal(hasSyntaxError(state), false, `${next} at ${target.at}`);
     }
   }
