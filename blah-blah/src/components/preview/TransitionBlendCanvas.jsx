@@ -1,5 +1,6 @@
 import { useLayoutEffect, useEffect, useRef } from 'react';
 import { getSharedGLTransitionRenderer } from '../../engine/glTransitions';
+import { renderVideoEffects, resolveTransitionSideEffects } from '../../engine/videoEffects';
  
 // Longest edge of the two letterboxed source canvases + GL pass. The preview
 // does not need full project resolution; this keeps two 2D copies plus a GL
@@ -12,7 +13,7 @@ const MAX_BLEND_WIDTH = 1280;
  * The GL renderer stretches each input to fill its output, so each side is
  * pre-fitted to the frame or clips of different aspect ratio would distort.
  */
-function fitVideo(canvas, video, W, H) {
+function fitVideo(canvas, video, W, H, effects) {
   if (!video || video.readyState < 2) return false;
   if (canvas.width !== W || canvas.height !== H) {
     canvas.width = W;
@@ -25,7 +26,7 @@ function fitVideo(canvas, video, W, H) {
   const mh = video.videoHeight || H;
   const s = Math.min(W / mw, H / mh);
   try {
-    c.drawImage(video, (W - mw * s) / 2, (H - mh * s) / 2, mw * s, mh * s);
+    c.drawImage(renderVideoEffects(video, effects, { maxWidth: W }) || video, (W - mw * s) / 2, (H - mh * s) / 2, mw * s, mh * s);
   } catch {
     return false;
   }
@@ -66,8 +67,8 @@ export function TransitionBlendCanvas({ blend, videoRefs, safeResWidth, safeResH
     }
     const va = cur.from ? videoRefs.current[cur.from.entity.id] : null;
     const vb = cur.to ? videoRefs.current[cur.to.entity.id] : null;
-    const okA = fitVideo(fromRef.current, va, W, H);
-    const okB = fitVideo(toRef.current, vb, W, H);
+    const okA = fitVideo(fromRef.current, va, W, H, resolveTransitionSideEffects(cur, cur.from));
+    const okB = fitVideo(toRef.current, vb, W, H, resolveTransitionSideEffects(cur, cur.to));
     if (!okA && !okB) return; // nothing decoded yet: keep the last drawn frame
     const rendered = renderer.render({
       from: okA ? fromRef.current : null,

@@ -1,4 +1,5 @@
 import { runFfmpeg, isTauri, isFfmpegAvailable } from './ffmpegRunner.js';
+import { keptFromCuts, mergeCuts } from '../../packages/blahblah-core/src/fillers.js';
  
 /**
  * Silence Detector Service
@@ -346,6 +347,29 @@ export function computeAudibleAndSilentSegments(
   };
 }
  
+/**
+ * Adds filler sounds to a computeAudibleAndSilentSegments result. A pause cut
+ * leaves `padding` of quiet beside a word; beside a removed "umm" that quiet
+ * is pointless, so cuts that close are joined.
+ */
+export function addFillerCuts(base, fillers, { padding = 0.12 } = {}) {
+  if (!fillers?.length || !base.originalDuration) return base;
+  const total = base.originalDuration;
+  const cutSegments = mergeCuts(base.cutSegments, fillers, { gap: padding + 0.05 })
+    .map((c) => ({ id: `cut-${Math.round(c.start * 1000)}`, ...c, enabled: true }));
+  const keptSegments = keptFromCuts(cutSegments, total).map((k) => ({ ...k, end: Math.round((k.start + k.duration) * 1000) / 1000 }));
+  const newDuration = keptSegments.reduce((sum, k) => sum + k.duration, 0);
+  const savedDuration = Math.max(0, total - newDuration);
+  return {
+    cutSegments,
+    keptSegments,
+    originalDuration: total,
+    newDuration: Math.round(newDuration * 1000) / 1000,
+    savedDuration: Math.round(savedDuration * 1000) / 1000,
+    savedPercent: Math.round((savedDuration / total) * 100),
+  };
+}
+
 /**
  * Formats time in seconds to mm:ss.ms
  */

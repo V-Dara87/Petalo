@@ -32,7 +32,7 @@ After fixing a Note or any correction, judge it: would the same fix apply to the
 
 List every Lesson you recorded in your report.
 
-Preference keys: `cut-silence.noise-db`, `cut-silence.min-silence`, `cut-silence.pad`, `cut-silence.min-keep`, `duck.amount`, `duck.attack`, `duck.release`, `fade.in`, `fade.out`, `review.target-lufs`, `review.subtitle-max-chars`, `review.long-pause`.
+Preference keys: `cut-silence.noise-db`, `cut-silence.min-silence`, `cut-silence.pad`, `cut-silence.min-keep`, `cut-fillers.sensitivity`, `duck.amount`, `duck.attack`, `duck.release`, `fade.in`, `fade.out`, `review.target-lufs`, `review.subtitle-max-chars`, `review.long-pause`.
 
 ## Changing Skills, Scripts and Styles in the Library
 

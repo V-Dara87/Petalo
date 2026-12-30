@@ -47,6 +47,7 @@ import {
   buildBlurSamples,
 } from './motionBlur.js';
 import { getSharedGLTransitionRenderer } from './glTransitions.js';
+import { renderVideoEffects, resolveTransitionSideEffects, resolveVideoEffects } from './videoEffects.js';
 import { resolveEffectiveVolume } from '../utils/trackAudio.js';
 import { timeStretchChannels } from '../utils/timeStretch.js';
 import { buildAudioRenderPlan } from './audioRenderPlan.js';
@@ -799,14 +800,18 @@ export async function drawExportFrame({
           const video = videoFrameProvider.getVideoElement(entity.id);
           if (!video) return;
  
-          let mediaToDraw = video;
+          // Colour correction / green screen: the same GL pass as the preview.
+          const effects = resolveVideoEffects(entity.components);
+          const graded = renderVideoEffects(video, effects);
+          let mediaToDraw = graded || video;
+          let isTransition = false;
           if (transitionState) {
             const isOut = transitionState.type === 'out';
             const renderer = getSharedGLTransitionRenderer();
             if (renderer) {
               const glCanvas = renderer.render({
-                from: isOut ? video : null,
-                to: isOut ? null : video,
+                from: isOut ? mediaToDraw : null,
+                to: isOut ? null : mediaToDraw,
                 progress: transitionState.progress,
                 presetId: transitionState.presetId,
                 customGlsl: transitionState.customGlsl,
@@ -816,6 +821,7 @@ export async function drawExportFrame({
               });
               if (glCanvas) {
                 mediaToDraw = glCanvas;
+                isTransition = true;
               }
             }
           }
@@ -824,8 +830,9 @@ export async function drawExportFrame({
           // whole frame-sized box (video-layer.css), so letterbox bars are
           // opaque black. While a GL transition runs the video is hidden and
           // the (transparent) transition canvas shows instead — no backdrop.
+          // A green-screen clip is see-through, so it has none either.
           drawTransformedMedia(target, mediaToDraw, drawTransform, drawW, drawH, {
-            backdrop: mediaToDraw === video,
+            backdrop: !isTransition && !(graded && effects.chromaEnabled),
           });
           composite3D();
           return;
@@ -1246,7 +1253,7 @@ let transitionSideCanvasB = null;
  * Returns null when the side is missing (the GL renderer then blends against
  * its empty texture, the same as the legacy per-clip transition).
  */
-function fitVideoToFrameCanvas(existing, video, W, H) {
+function fitVideoToFrameCanvas(existing, video, W, H, effects) {
   if (!video) return { canvas: existing, ready: false };
   const canvas = existing || document.createElement('canvas');
   const cw = Math.max(1, Math.round(W));
@@ -1264,7 +1271,7 @@ function fitVideoToFrameCanvas(existing, video, W, H) {
   const dw = mw * scale;
   const dh = mh * scale;
   try {
-    c.drawImage(video, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+    c.drawImage(renderVideoEffects(video, effects) || video, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
   } catch (err) {
     console.warn('Export: failed to draw transition side:', err);
     return { canvas, ready: false };
@@ -1287,8 +1294,8 @@ function drawTransitionBlend(ctx, t, transform, W, H, videoFrameProvider) {
   const videoB = t.to ? videoFrameProvider.getVideoElement(t.to.entity.id) : null;
   if (!videoA && !videoB) return;
  
-  const a = fitVideoToFrameCanvas(transitionSideCanvasA, videoA, W, H);
-  const b = fitVideoToFrameCanvas(transitionSideCanvasB, videoB, W, H);
+  const a = fitVideoToFrameCanvas(transitionSideCanvasA, videoA, W, H, resolveTransitionSideEffects(t, t.from));
+  const b = fitVideoToFrameCanvas(transitionSideCanvasB, videoB, W, H, resolveTransitionSideEffects(t, t.to));
   transitionSideCanvasA = a.canvas;
   transitionSideCanvasB = b.canvas;
  

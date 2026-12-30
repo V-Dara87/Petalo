@@ -1,0 +1,24 @@
+/* The box drawn for motion tracking (MotionTrackOverlay.jsx). Lines are divided
+   by --view-scale so they stay the same thickness at every preview zoom. */
+.motion-track-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 9001;
+  pointer-events: none;
+}
+
+.motion-track-overlay.is-picking {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+  outline: calc(2px / var(--view-scale, 1)) dashed var(--unity-accent-blue, #38bdf8);
+  outline-offset: calc(-2px / var(--view-scale, 1));
+}
+
+.motion-track-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: calc(2px / var(--view-scale, 1)) solid var(--unity-accent-blue, #38bdf8);
+  background: rgba(56, 189, 248, 0.12);
+}

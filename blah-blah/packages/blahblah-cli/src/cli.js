@@ -57,7 +57,10 @@ import {
   buildChapters,
   markChapter,
   planClipSilenceCut,
+  planClipFillerCut,
   cutClipSilence,
+  planMotionTrack,
+  applyMotionTrack,
   setClipFade,
   setTrackDucking,
   requestEditorFramePng,
@@ -140,6 +143,8 @@ function listOption(options, key) {
   if (v === undefined || v === true) return [];
   return String(v).split(',').map((x) => x.trim()).filter(Boolean);
 }
+
+const round2 = (n) => Math.round(n * 100) / 100;
 
 /** A bridge arg from the command line: JSON when it looks like JSON. */
 function parseBridgeArg(raw) {
@@ -235,6 +240,10 @@ Usage:
   blahblah track remove <id> [--dir <path>] [--json]
 
   blahblah clip add --file <path> [--name <name>] [--track <id>] [--start <sec>] [--duration <sec>] [--dir <path>] [--json]
+  blahblah clip track-motion --id <video clip> --target <clip> --box <x,y,w,h> [--at <sec>] [--until <sec>]
+                             [--center] [--follow-size] [--follow-tilt] [--dry-run] [--dir <path>] [--json]
+      (makes the target clip follow what is inside the box, e.g. a face; box in project pixels from the
+       top-left of the frame at --at. Track after cutting pauses: cuts do not move the keyframes)
   blahblah entity add --name <name> --script <scriptName> [--track <id>] [--start <sec>] [--duration <sec>] [--props <json>] [--dir <path>] [--json]
   blahblah entity remove <id> [--dir <path>] [--json]
   blahblah entity set-prop --id <id> --prop <key=val> [--dir <path>] [--json]
@@ -289,6 +298,10 @@ Usage:
   blahblah timeline cut-silence --id <clip> [--noise-db <-35>] [--min-silence <0.4>] [--pad <0.1>] [--min-keep <0.15>]
                                 [--no-ripple] [--tracks <id,id>] [--dry-run] [--dir <path>] [--json]
       (cuts the pauses out of a voice/video clip, closes the gaps, cuts its subtitle clips too)
+  blahblah timeline cut-fillers --id <clip> [--sensitivity <0.5>] [--skip <n,n>]
+                                [--no-ripple] [--tracks <id,id>] [--dry-run] [--dir <path>] [--json]
+      (cuts held "umm / uhh / えー" sounds, found by sound in any language; list them with --dry-run,
+       then leave some in with --skip 2,5)
   blahblah timeline check [--fix] [--dir <path>] [--json]
       (children outside their parent clip are silent/invisible there; --fix detaches them)
 
@@ -402,6 +415,32 @@ Usage:
           });
         });
         printOutput(clipRes, options, `✓ Added clip "${clipRes.video.name}"`);
+        return;
+      }
+      if (subcommand === 'track-motion') {
+        const clipId = options.id || positional[2];
+        if (!clipId || clipId === true) throw new Error('--id <video clip> is required.');
+        if (!options.target || options.target === true) throw new Error('--target <clip> is required: the clip that should follow.');
+        const box = listOption(options, 'box').map(Number);
+        if (box.length !== 4 || !box.every(Number.isFinite)) throw new Error('--box must be x,y,w,h in project pixels, e.g. --box 800,200,240,300.');
+        const { project } = await loadProject(projectDir);
+        const plan = await planMotionTrack(projectDir, project, {
+          clipId,
+          targetId: options.target,
+          box: { x: box[0], y: box[1], w: box[2], h: box[3] },
+          at: options.at === undefined ? undefined : numberOption(options, 'at', 0),
+          until: options.until === undefined ? undefined : numberOption(options, 'until', 0),
+          snap: options.center === true,
+          followScale: options['follow-size'] === true,
+          followRotation: options['follow-tilt'] === true,
+        });
+        const dry = options['dry-run'] === true;
+        if (!dry) await updateProject(projectDir, (p) => applyMotionTrack(p, plan));
+        let msg = `${dry ? 'Would make' : '✓'} "${plan.targetName}" follow${dry ? '' : 's'} the box from ${plan.from}s to ${plan.to}s (${plan.keyframes.x} position keys).`;
+        if (plan.lostAt !== null) msg += `\n⚠ Lost it at ${plan.lostAt}s and did not find it again; draw a new box there and track again with --at.`;
+        else if (plan.lostFrames > 0) msg += `\n  Hidden for ${plan.lostFrames} frame(s); the path was drawn straight across.`;
+        const { keys: _keys, ...summary } = plan; // hundreds of lines; they are in project.json
+        printOutput(summary, options, msg);
         return;
       }
       throw new Error(`Unknown clip subcommand: "${subcommand}"`);
@@ -831,6 +870,33 @@ Usage:
         );
         let msg = `✓ Cut ${res.removedSeconds}s of silence from "${plan.clipName}": ${res.pieces} piece(s), moved ${res.moved.length} later clip(s).`;
         if (res.subtitleClips.length > 0) msg += `\n  Subtitle clips cut along with it: ${res.subtitleClips.length} piece(s).`;
+        if (res.overlapping.length > 0) {
+          msg += `\n⚠ These clips play during the cut clip and did not move; check them: ${res.overlapping.join(', ')}`;
+        }
+        printOutput({ ...plan, ...res }, options, msg);
+        return;
+      }
+      if (subcommand === 'cut-fillers') {
+        const clipId = options.id || positional[2];
+        if (!clipId) throw new Error('--id <clipId> is required.');
+        const { project } = await loadProject(projectDir);
+        const plan = await planClipFillerCut(projectDir, project, {
+          clipId,
+          sensitivity: numberOption(options, 'sensitivity', prefs.num('cut-fillers.sensitivity', 0.5)),
+          skip: listOption(options, 'skip').map(Number),
+        });
+        const list = plan.fillers.map((f) => `  ${f.number}. ${f.at}s  ${round2(f.end - f.start)}s${f.cut ? '' : '  (kept)'}`).join('\n');
+        const cuts = plan.fillers.filter((f) => f.cut).length;
+        if (options['dry-run'] === true || cuts === 0) {
+          printOutput(plan, options, cuts === 0
+            ? `No filler sounds to cut in "${plan.clipName}".`
+            : `Would cut ${cuts} filler sound(s), ${plan.removedSeconds}s, from "${plan.clipName}":\n${list}`);
+          return;
+        }
+        const res = await updateProject(projectDir, (p) =>
+          cutClipSilence(p, { clipId, kept: plan.kept, ripple: options.ripple !== false, trackIds: listOption(options, 'tracks') })
+        );
+        let msg = `✓ Cut ${cuts} filler sound(s), ${res.removedSeconds}s, from "${plan.clipName}":\n${list}`;
         if (res.overlapping.length > 0) {
           msg += `\n⚠ These clips play during the cut clip and did not move; check them: ${res.overlapping.join(', ')}`;
         }

@@ -9,8 +9,10 @@
  * SubtitleTrack phrases on the right words.
  */
 
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { detectFillers, keptFromCuts, mergeCuts } from './fillers.js';
 import { analyzeAudioSpeechSpans } from './subtitles.js';
 
 const EPS = 1e-6;
@@ -28,6 +30,13 @@ export function clipMediaWindow(entity) {
   const mediaOffset = Number(comp?.mediaOffset) || 0;
   const duration = Number(entity?.duration) || 0;
   return { src, speed, mediaOffset, sourceDuration: duration * speed };
+}
+
+/** A clip's media file on disk: absolute, relative to the project, or the app's asset URL. */
+export function clipMediaPath(projectDir, src) {
+  const asset = /^(?:https?:\/\/asset\.localhost|asset:\/\/localhost)\/(.+)$/i.exec(src || '');
+  const file = asset ? decodeURIComponent(asset[1]) : src;
+  return path.isAbsolute(file) ? file : path.resolve(projectDir, file);
 }
 
 /**
@@ -203,7 +212,7 @@ export function cutClipSilence(project, { clipId, kept, ripple = true, trackIds 
 
   const keptTotal = pieces.reduce((sum, p) => sum + p.duration, 0);
   const removedSeconds = round(Math.max(0, origDur - keptTotal));
-  const onTrack = (e) => !trackIds || trackIds.includes(e.trackId);
+  const onTrack = (e) => !trackIds?.length || trackIds.includes(e.trackId);
 
   const moved = [];
   const overlapping = [];
@@ -242,7 +251,7 @@ export async function planClipSilenceCut(projectDir, project, {
   if (!clip) throw new Error(`Clip not found: ${clipId}`);
   const win = clipMediaWindow(clip);
   if (!win.src) throw new Error(`Clip "${clip.name || clipId}" has no media file to listen to.`);
-  const mediaPath = path.isAbsolute(win.src) ? win.src : path.resolve(projectDir, win.src);
+  const mediaPath = clipMediaPath(projectDir, win.src);
   const analysis = await analyzeAudioSpeechSpans(mediaPath, {
     startTime: win.mediaOffset,
     duration: win.sourceDuration,
@@ -260,4 +269,52 @@ export async function planClipSilenceCut(projectDir, project, {
     keptSeconds,
     removedSeconds: round((Number(clip.duration) || 0) - keptSeconds),
   };
+}
+
+
+/** Mono Float32 samples of part of a media file. */
+function readVoiceSamples(file, start, duration, { sampleRate = 8000, ffmpegPath = 'ffmpeg' } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, ['-v', 'error', '-ss', String(start), '-t', String(duration), '-i', file,
+      '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', '-'], { windowsHide: true });
+    const chunks = [];
+    let stderr = '';
+    child.stdout.on('data', (d) => chunks.push(d));
+    child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`ffmpeg failed: ${stderr.trim()}`));
+      const all = Buffer.concat(chunks);
+      resolve(new Float32Array(all.buffer.slice(all.byteOffset, all.byteOffset + (all.length - (all.length % 4)))));
+    });
+  });
+}
+
+/**
+ * Finds held filler sounds ("umm", "uhh", "えー") in a clip and returns the
+ * pieces a cut would keep. Reads only; pass `kept` to cutClipSilence.
+ *
+ * @param {string} projectDir
+ * @param {object} project
+ * @param {{ clipId: string, sensitivity?: number, skip?: number[] }} opts
+ *   sensitivity 0..1. skip: 1-based numbers of finds to leave in.
+ */
+export async function planClipFillerCut(projectDir, project, { clipId, sensitivity = 0.5, skip = [] } = {}) {
+  const clip = (project.entities || []).find((e) => e.id === clipId);
+  if (!clip) throw new Error(`Clip not found: ${clipId}`);
+  const win = clipMediaWindow(clip);
+  if (!win.src) throw new Error(`Clip "${clip.name || clipId}" has no media file to listen to.`);
+  const samples = await readVoiceSamples(clipMediaPath(projectDir, win.src), win.mediaOffset, win.sourceDuration);
+  const duration = Number(clip.duration) || 0;
+  const fillers = detectFillers(samples, 8000, { sensitivity }).map((f, i) => ({
+    number: i + 1,
+    start: round(f.start / win.speed),
+    end: round(Math.min(duration, f.end / win.speed)),
+    at: round((Number(clip.startTime) || 0) + f.start / win.speed),
+    confidence: f.confidence,
+    cut: !skip.includes(i + 1),
+  }));
+  const kept = keptFromCuts(mergeCuts(fillers.filter((f) => f.cut), []), duration);
+  const keptSeconds = round(kept.reduce((sum, k) => sum + k.duration, 0));
+  return { clipId, clipName: clip.name || clipId, duration, fillers, kept, keptSeconds, removedSeconds: round(duration - keptSeconds) };
 }

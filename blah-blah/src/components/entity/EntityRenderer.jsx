@@ -21,6 +21,7 @@ import { findUpcomingMedia } from '../../engine/upcomingMedia';
 const NO_UPCOMING_MEDIA = Object.freeze({ video: Object.freeze([]), audio: Object.freeze([]) });
 import { OverlayLayer } from '../preview/OverlayLayer';
 import { NoteDrawCanvas, NoteDrawToolbar } from '../notes/NoteDraw';
+import { MotionTrackOverlay } from '../preview/MotionTrackOverlay';
 import { PlaybackTransportBar } from '../preview/PlaybackTransportBar';
 import { SceneView3D } from '../preview/SceneView3D';
 import { GridOverlay } from '../preview/GridOverlay';
@@ -674,6 +675,9 @@ export function EntityRenderer({
           {/* Marks drawn for notes. Preview-only annotation layer: export and frame
               capture never draw it. Same project-pixel space as the entities. */}
           <NoteDrawCanvas width={safeResWidth} height={safeResHeight} currentTime={currentTime} />
+
+          {/* Box drawn for motion tracking — preview only, like the note marks. */}
+          <MotionTrackOverlay width={safeResWidth} height={safeResHeight} currentTime={currentTime} />
 
           {/* Ground Grid overlay — renders Y=0 ground plane through the active camera when showGrid is on */}
           {activeCamera?.showGrid && (

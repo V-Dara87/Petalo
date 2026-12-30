@@ -86,6 +86,16 @@ function evaluateFieldAtTime(keyframesList = [], t = 0, defaultValue = 0) {
   return sorted[sorted.length - 1].value;
 }
 
+/** An entity's Transform with its keyframes read at clip-local time `t`. */
+export function evaluateTransformAt(entity, t) {
+  const base = (entity.components || []).find((c) => c.type === 'Transform') || {};
+  const out = { ...base };
+  for (const [field, list] of Object.entries(entity.keyframes?.Transform || {})) {
+    if (list?.length) out[field] = evaluateFieldAtTime(list, t, base[field]);
+  }
+  return out;
+}
+
 /**
  * Evaluates all entities and keyframes in a project at a specific timestamp.
  */

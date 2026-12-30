@@ -1,7 +1,9 @@
 import { Fragment } from 'react';
 import { EntityErrorBoundary } from '../entity/EntityErrorBoundary';
 import { getSharedGLTransitionRenderer } from '../../engine/glTransitions';
+import { renderVideoEffects, resolveVideoEffects } from '../../engine/videoEffects';
 import { TransitionBlendCanvas } from './TransitionBlendCanvas';
+import { VideoEffectsCanvas } from './VideoEffectsCanvas';
 import { Gizmo3D } from './Gizmo3D';
 import { get3DLayerKind } from '../../engine/gizmo3d';
 import './video-layer.css';
@@ -88,6 +90,9 @@ export function VideoLayer({
     const isSelected = !hidden && entity.id === selectedEntityId;
     const videoComp = entity.components.find((c) => c.type === 'VideoRenderer') || { src: entity.src };
     const vidSrc = videoComp.src || entity.src;
+    // Colour correction / green screen. A hidden clip is only a frame source;
+    // the transition canvas applies its effects itself.
+    const effects = hidden ? null : resolveVideoEffects(entity.components);
     // Mount-time seek target: raw (un-keyframed) clip rate, since this
     // runs before the sync effect resolves keyframes at the current time
     // — the per-tick effect corrects any difference.
@@ -186,7 +191,9 @@ export function VideoLayer({
             crossOrigin="anonymous"
             muted={(videoComp.volume ?? 0) === 0}
             playsInline
-            style={transitionState ? { visibility: 'hidden' } : undefined}
+            // opacity, not visibility: the element must keep presenting frames
+            // for the effects canvas drawn over it.
+            style={transitionState ? { visibility: 'hidden' } : effects ? { opacity: 0 } : undefined}
             onLoadedMetadata={(e) => {
               const localTime = preload
                 ? (videoComp.mediaOffset || 0)
@@ -195,6 +202,9 @@ export function VideoLayer({
               if (isPlaying && !preload) e.target.play().catch(() => {});
             }}
           />
+          {effects && !transitionState && (
+            <VideoEffectsCanvas entityId={entity.id} videoRefs={videoRefs} effects={effects} />
+          )}
           {transitionState && (
             <canvas
               ref={(el) => {
@@ -217,9 +227,10 @@ export function VideoLayer({
                       if (el.width !== nativeW) el.width = nativeW;
                       if (el.height !== nativeH) el.height = nativeH;
  
+                      const media = renderVideoEffects(vid, effects) || vid;
                       const rendered = renderer.render({
-                        from: isOut ? vid : null,
-                        to: isOut ? null : vid,
+                        from: isOut ? media : null,
+                        to: isOut ? null : media,
                         progress: transitionState.progress,
                         presetId: transitionState.presetId,
                         customGlsl: transitionState.customGlsl,

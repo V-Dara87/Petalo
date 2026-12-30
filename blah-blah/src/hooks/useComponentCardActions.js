@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { extractScriptProps, detectScriptKind } from '../engine/scriptRunner';
 import { isScriptComponent, createTransitionComponent, createCameraComponent } from '../engine/ecs';
+import { createVideoEffectsComponent } from '../engine/videoEffects';
 import { readDragPayload, dragHasItemKind, ITEM_KIND_SCRIPT } from '../utils/dragData';
 import { createSubtitleTrackComponent } from '../engine/subtitleTrack';
  
@@ -103,6 +104,8 @@ export function useComponentCardActions({ selectedEntity, onUpdateEntity, script
       newComp = createSubtitleTrackComponent();
     } else if (type === 'Camera') {
       newComp = createCameraComponent();
+    } else if (type === 'VideoEffects') {
+      newComp = createVideoEffectsComponent();
     } else if (type === 'ScriptComponent' && scriptId) {
       // ONE script component type — the runtime dispatches per the
       // script's detected kind (motion / react / canvas).

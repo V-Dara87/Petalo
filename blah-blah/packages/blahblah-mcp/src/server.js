@@ -63,7 +63,10 @@ import {
   buildChapters,
   markChapter,
   planClipSilenceCut,
+  planClipFillerCut,
   cutClipSilence,
+  planMotionTrack,
+  applyMotionTrack,
   setClipFade,
   setTrackDucking,
   requestEditorFramePng,
@@ -753,6 +756,51 @@ export const TOOLS = [
     },
   },
   {
+    name: 'blahblah_timeline_cut_fillers',
+    description:
+      'Cuts held filler sounds ("umm", "uhh", "えー") out of a voice or video clip, closes the gaps and moves later clips left. Finds them by sound (one vowel held steady), so it works in any language without a speech model, but a drawn-out word can be found too: call with dryRun: true first, check the list, and pass skip for the ones to keep.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        clipId: { type: 'string' },
+        sensitivity: { type: 'number', description: '0 to 1 (default 0.5); higher finds more and is wrong more often' },
+        skip: { type: 'array', items: { type: 'number' }, description: 'Numbers from the dryRun list to leave in' },
+        ripple: { type: 'boolean', description: 'Close the gaps (default true)' },
+        trackIds: { type: 'array', items: { type: 'string' }, description: 'Tracks whose later clips move (default: all)' },
+        dryRun: { type: 'boolean' },
+      },
+      required: ['dir', 'clipId'],
+    },
+  },
+  {
+    name: 'blahblah_clip_track_motion',
+    description:
+      'Motion tracking: makes a clip (text, sticker, shape) follow something in a video clip, e.g. a face or a hand, by writing Transform keyframes on it. Look at a rendered frame at the time `at` first and give the box around the thing in project pixels from the top-left. Do it after cutting pauses. lostAt in the result means it left the picture there: track again from a later time with a new box.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: DIR,
+        clipId: { type: 'string', description: 'The video clip' },
+        targetId: { type: 'string', description: 'The clip that follows' },
+        box: {
+          type: 'object',
+          properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } },
+          required: ['x', 'y', 'w', 'h'],
+        },
+        at: { type: 'number', description: 'Project seconds of the frame the box is on (default: clip start)' },
+        until: { type: 'number', description: 'Project seconds to stop at (default: clip end)' },
+        center: { type: 'boolean', description: 'Centre the clip on it; default keeps the distance it has now' },
+        followSize: { type: 'boolean', description: 'Also grow and shrink with it' },
+        followTilt: { type: 'boolean', description: 'Also turn with it, e.g. glasses on a head that tilts' },
+        dryRun: { type: 'boolean' },
+      },
+      required: ['dir', 'clipId', 'targetId', 'box'],
+    },
+  },
+  {
     name: 'blahblah_timeline_check',
     description:
       'Finds child clips that are outside their parent clip (they are silent / invisible outside the parent). With fix: true, detaches the ones entirely outside so they play on their own.',
@@ -1245,6 +1293,29 @@ async function runTool(name, args) {
         })
       );
       return { ...plan, ...res };
+    }
+    case 'blahblah_timeline_cut_fillers': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const plan = await planClipFillerCut(dir, project, {
+        clipId: args.clipId, sensitivity: args.sensitivity ?? 0.5, skip: Array.isArray(args.skip) ? args.skip : [],
+      });
+      if (args.dryRun === true || !plan.fillers.some((f) => f.cut)) return plan;
+      const res = await updateProject(dir, (p) =>
+        cutClipSilence(p, { clipId: args.clipId, kept: plan.kept, ripple: args.ripple !== false, trackIds: args.trackIds })
+      );
+      return { ...plan, ...res };
+    }
+    case 'blahblah_clip_track_motion': {
+      const dir = requireDir(args);
+      const { project } = await loadProject(dir);
+      const plan = await planMotionTrack(dir, project, {
+        clipId: args.clipId, targetId: args.targetId, box: args.box, at: args.at, until: args.until,
+        snap: args.center === true, followScale: args.followSize === true, followRotation: args.followTilt === true,
+      });
+      if (args.dryRun !== true) await updateProject(dir, (p) => applyMotionTrack(p, plan));
+      const { keys: _keys, ...summary } = plan;
+      return summary;
     }
     case 'blahblah_timeline_check': {
       const dir = requireDir(args);

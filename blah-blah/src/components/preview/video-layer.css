@@ -32,3 +32,10 @@
   display: block;
   background: #000;
 }
+
+/* Sits exactly over its (transparent) <video>. */
+.video-effects-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}

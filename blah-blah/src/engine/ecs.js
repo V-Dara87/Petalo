@@ -91,6 +91,8 @@ export const RENDERER_REGISTRY = {
   ShapeRenderer: createRendererComponent('ShapeRenderer', { kind: 'dom', label: 'Shape Component' }),
   VideoRenderer: createRendererComponent('VideoRenderer', { kind: 'dom', label: 'Video Component' }),
   AudioSource: createRendererComponent('AudioSource', { kind: 'dom', label: 'Audio Component' }),
+  // Modifier — draws nothing itself; the video layers read it (see engine/videoEffects.js).
+  VideoEffects: createRendererComponent('VideoEffects', { kind: 'data', label: 'Colour & Green Screen' }),
   TransitionComponent: createRendererComponent('TransitionComponent', { kind: 'gl', label: 'GL Transition' }),
   // Data-only — holds timed subtitle phrases (see engine/subtitleTrack.js).
   // Renders nothing itself; a CanvasRenderer script reads it via

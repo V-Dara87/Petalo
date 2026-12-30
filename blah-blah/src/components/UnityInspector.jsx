@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Unlink,
   Camera,
+  Palette,
 } from 'lucide-react';
 import { getFieldKeyframes, setKeyframe, evaluateField } from '../engine/keyframes';
 import { isScriptComponent, isTransitionClipEntity, getCameraComponent } from '../engine/ecs';
@@ -33,6 +34,8 @@ import { CameraCard } from './inspector/CameraCard';
 import { TextRendererCard } from './inspector/TextRendererCard';
 import { ShapeRendererCard } from './inspector/ShapeRendererCard';
 import { MediaSettingsCard } from './inspector/MediaSettingsCard';
+import { VideoEffectsCard } from './inspector/VideoEffectsCard';
+import { MotionTrackingCard } from './inspector/MotionTrackingCard';
 import { TransitionCard } from './inspector/TransitionCard';
 import { TransitionClipInspector } from './inspector/TransitionClipInspector';
 import { SubtitleTrackCard } from './inspector/SubtitleTrackCard';
@@ -288,6 +291,7 @@ export const UnityInspector = memo(function UnityInspector({
   const textComp = selectedEntity.components.find(c => c.type === 'TextRenderer');
   const shapeComp = selectedEntity.components.find(c => c.type === 'ShapeRenderer');
   const videoComp = selectedEntity.components.find(c => c.type === 'VideoRenderer');
+  const effectsComp = selectedEntity.components.find(c => c.type === 'VideoEffects');
   const audioComp = selectedEntity.components.find(c => c.type === 'AudioSource');
   const transitionComp = selectedEntity.components.find(c => c.type === 'TransitionComponent');
   const subtitleComp = selectedEntity.components.find(c => c.type === 'SubtitleTrack');
@@ -419,6 +423,7 @@ export const UnityInspector = memo(function UnityInspector({
     TransitionComponent: <Sparkles size={12} className="text-amber" />,
     SubtitleTrack: <Captions size={12} className="text-cyan" />,
     Camera: <Camera size={12} style={{ color: '#c084fc' }} />,
+    VideoEffects: <Palette size={12} className="text-amber" />,
   };
   const rendererItems = [
     { type: 'TextRenderer', label: 'Text Component', present: !!textComp },
@@ -428,6 +433,8 @@ export const UnityInspector = memo(function UnityInspector({
     { type: 'TransitionComponent', label: 'GL Transition', present: !!transitionComp },
     { type: 'SubtitleTrack', label: 'Subtitle Track', present: !!subtitleComp },
     { type: 'Camera', label: '3D Camera Component', present: !!cameraComp },
+    // Only does something on a clip that has a video.
+    ...(videoComp ? [{ type: 'VideoEffects', label: 'Colour & Green Screen', present: !!effectsComp }] : []),
   ];
  
   const visibleRendererItems = rendererItems.filter((it) => matchesSearch(it.label) || matchesSearch(it.type));
@@ -653,6 +660,41 @@ export const UnityInspector = memo(function UnityInspector({
           />
         )}
  
+        {/* ========== COLOUR & GREEN SCREEN (video clips) ========== */}
+        {effectsComp && (
+          <VideoEffectsCard
+            effectsComp={effectsComp}
+            isOpen={openFoldouts.VideoEffects !== false}
+            onToggle={() => setOpenFoldouts((prev) => ({ ...prev, VideoEffects: prev.VideoEffects === false }))}
+            dragOverCompType={dragOverCompType}
+            handleCardDragStart={handleCardDragStart}
+            handleCardDragOver={handleCardDragOver}
+            handleCardDrop={handleCardDrop}
+            handleCardDragEnd={handleCardDragEnd}
+            removeComponent={removeComponent}
+            updateComponent={updateComponent}
+            resolveComponentValues={resolveComponentValues}
+            tryWriteKeyframe={tryWriteKeyframe}
+            selectedEntity={selectedEntity}
+            currentTime={currentTime}
+            onUpdateEntity={onUpdateEntity}
+          />
+        )}
+
+        {/* ========== MOTION TRACKING (a tool on video clips, not a component) ========== */}
+        {videoComp && (
+          <MotionTrackingCard
+            key={`track-${selectedEntity.id}`}
+            selectedEntity={selectedEntity}
+            entities={entities}
+            currentTime={currentTime}
+            fps={fps}
+            onUpdateEntity={onUpdateEntity}
+            isOpen={openFoldouts.MotionTracking === true}
+            onToggle={() => toggleFoldout('MotionTracking')}
+          />
+        )}
+
         {/* ========== MEDIA SETTINGS (AudioSource volume only — video has no volume control) ========== */}
         {audioComp && (
           <MediaSettingsCard

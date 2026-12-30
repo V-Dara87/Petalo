@@ -31,7 +31,17 @@ npm run cli -- keyframe add --id "<entity-id>" --field y --time 1 --value 0 --ea
 # 7. Render frame snapshot to inspect visually (SVG or PNG for AI self-correction)
 npm run cli -- render frame --time 1.5 --out preview.png
 npm run cli -- render frame --time 1.5 --format png --json
+
+# 8. Cut held "umm / えー" sounds (look at the --dry-run list first, leave some in with --skip)
+npm run cli -- timeline cut-fillers --id "<clip-id>" --dry-run
+
+# 9. Make a clip follow a face or hand in a video (see `help` for the box and other options)
+npm run cli -- clip track-motion --help
 ```
+
+Order matters: cut silence and fillers **before** tracking motion. Cutting a clip does not move the keyframes on it.
+
+Colour correction and green screen are the `VideoEffects` component on a video entity. Its fields, ranges and defaults are in `src/engine/videoEffects.js` (`VIDEO_EFFECTS_FIELDS`). It is drawn by the app (preview and export); the CLI's `render frame` does not show it.
 
 ---
 
@@ -53,6 +63,8 @@ The MCP server is located at:
 - `blahblah_keyframe_add`: Add keyframe animation
 - `blahblah_cue_set` / `blahblah_cue_list` / `blahblah_cue_remove`: Named moments scripts read (`cue.progress('name', 0.4)`), shown as flags on the clip
 - `blahblah_timeline_retime`: Play the whole video faster or slower with everything kept in sync
+- `blahblah_timeline_cut_fillers`: Cut held "umm / えー" sounds out of a clip
+- `blahblah_clip_track_motion`: Make a clip follow something in a video
 - `blahblah_render_frame`: Export SVG preview frame
 - `blahblah_live_control`: Seek or reload running app
 

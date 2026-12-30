@@ -13,16 +13,19 @@ import {
   RotateCcw,
   Sparkles,
   Cpu,
+  MessageCircleOff,
 } from 'lucide-react';
 import { decodeAudio } from '../../utils/audioWaveform';
 import {
   detectSilenceWithWebAudio,
   detectSilenceWithFfmpeg,
   computeAudibleAndSilentSegments,
+  addFillerCuts,
   formatTime,
   isTauri,
   isFfmpegAvailable,
 } from '../../services/silenceDetector';
+import { findClipFillers, playFiller } from '../../services/fillerDetector';
 import './silence-remover-panel.css';
 
 // Media longer than this is never decoded into an AudioBuffer in the desktop
@@ -81,6 +84,15 @@ function resolveSourceInfo(clip, mediaAssets) {
     duration: clip.duration || 0,
     assetDuration: asset?.duration || 0,
   };
+}
+
+/** What findClipFillers / playFiller need to know about a clip, or null without a file. */
+function voiceSourceOf(clip, mediaAssets) {
+  const info = resolveSourceInfo(clip, mediaAssets);
+  if (!info?.url) return null;
+  const comp = clip.components?.find((c) => c.type === 'AudioSource' || c.type === 'VideoRenderer');
+  const speed = (Number(comp?.speed) || 1) * (Number(clip.components?.find((c) => c.type === 'Transform')?.speed) || 1);
+  return { url: info.url, filePath: info.filePath, mediaOffset: info.mediaOffset, sourceDuration: info.duration * speed, speed };
 }
 
 /** Inverts cut segments into the kept (audible) segments of a clip. */
@@ -154,6 +166,13 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
   const [rippleMode, setRippleMode] = useState(true);
   const [useFfmpegEngine, setUseFfmpegEngine] = useState(false);
   const [disabledCutIds, setDisabledCutIds] = useState(() => new Set());
+  // Filler sounds ("umm / uhh / えー"), found by sound: { [clipId]: fillers[] },
+  // and the ones the user unchecked ("clipId:start").
+  const [cutFillers, setCutFillers] = useState(false);
+  const [fillerSensitivity, setFillerSensitivity] = useState(0.5);
+  const [fillersByClip, setFillersByClip] = useState(EMPTY_OBJECT);
+  const [keptFillers, setKeptFillers] = useState(() => new Set());
+  const [fillerStatus, setFillerStatus] = useState(''); // '' | 'busy' | error text
   // Manual edge overrides for auto-detected cuts, keyed by cut.id (see
   // computeAudibleAndSilentSegments — cut ids are stable across a given
   // detection run since they're derived from index + rounded start time).
@@ -539,6 +558,53 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
     ffmpegSupported,
   ]);
 
+  // Filler detection for the selected clip, or every clip on the track.
+  const fillerClips = targetType === 'track' ? trackClips : activeClip;
+  const fillerSig = useMemo(
+    () => (Array.isArray(fillerClips) ? fillerClips : fillerClips ? [fillerClips] : [])
+      .map((c) => [c.id, ...Object.values(voiceSourceOf(c, mediaAssets) || {})].join('|'))
+      .join(';'),
+    [fillerClips, mediaAssets]
+  );
+  const fillerClipsRef = useRef(fillerClips);
+  fillerClipsRef.current = fillerClips;
+  useEffect(() => {
+    if (!isEnabled || !cutFillers) {
+      setFillersByClip(EMPTY_OBJECT);
+      setFillerStatus('');
+      return undefined;
+    }
+    if (!isVisible) return undefined;
+    let cancelled = false;
+    setFillerStatus('busy');
+    // Short wait so dragging the slider does not start a run per step.
+    const timer = setTimeout(async () => {
+      const clips = [fillerClipsRef.current].flat().filter(Boolean);
+      const result = {};
+      let failed = '';
+      for (const clip of clips) {
+        const source = voiceSourceOf(clip, mediaAssetsRef.current);
+        if (!source) continue;
+        try {
+          result[clip.id] = await findClipFillers(source, { sensitivity: fillerSensitivity });
+        } catch (err) {
+          failed = `Could not listen to "${clip.name}": ${err?.message || err}`;
+        }
+        if (cancelled) return;
+      }
+      setFillersByClip(result);
+      setFillerStatus(failed);
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isEnabled, isVisible, cutFillers, fillerSensitivity, fillerSig]);
+  const activeFillers = useCallback(
+    (clipId) => (fillersByClip[clipId] || EMPTY_ARRAY).filter((f) => !keptFillers.has(`${clipId}:${f.start}`)),
+    [fillersByClip, keptFillers]
+  );
+
   // Fresh detection results invalidate the per-pause toggles (their keys are
   // positions inside the previous run).
   useEffect(() => {
@@ -556,10 +622,10 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
     for (const clip of trackClips) {
       const raw = trackRawByClip[clip.id] || EMPTY_ARRAY;
       const filtered = raw.filter((_, idx) => !disabledCutIds.has(`${clip.id}:${idx}`));
-      const comp = computeAudibleAndSilentSegments(filtered, clip.duration, {
+      const comp = addFillerCuts(computeAudibleAndSilentSegments(filtered, clip.duration, {
         padding,
         minSpeechDuration,
-      });
+      }), activeFillers(clip.id), { padding });
       perClip.push({ clip, raw, comp });
       if (comp.cutSegments.length > 0) cutsByClipId.set(clip.id, comp.cutSegments);
       totalCuts += comp.cutSegments.length;
@@ -575,7 +641,7 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
       newDuration,
       savedPercent: originalDuration > 0 ? Math.round((savedDuration / originalDuration) * 100) : 0,
     };
-  }, [targetType, trackClips, trackRawByClip, disabledCutIds, padding, minSpeechDuration]);
+  }, [targetType, trackClips, trackRawByClip, disabledCutIds, padding, minSpeechDuration, activeFillers]);
 
   // Calculate audible & silent segments with padding
   const computed = useMemo(() => {
@@ -583,11 +649,11 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
       return { cutSegments: [], keptSegments: [], originalDuration: 0, newDuration: 0, savedDuration: 0, savedPercent: 0 };
     }
     const filteredRaw = rawSilenceIntervals.filter((_, idx) => !disabledCutIds.has(idx));
-    return computeAudibleAndSilentSegments(filteredRaw, activeClipDuration, {
+    return addFillerCuts(computeAudibleAndSilentSegments(filteredRaw, activeClipDuration, {
       padding,
       minSpeechDuration,
-    });
-  }, [hasActiveClip, activeClipDuration, rawSilenceIntervals, disabledCutIds, padding, minSpeechDuration]);
+    }), activeFillers(activeClipId), { padding });
+  }, [hasActiveClip, activeClipId, activeClipDuration, rawSilenceIntervals, disabledCutIds, padding, minSpeechDuration, activeFillers]);
  
   // A fresh detection run (new raw intervals) invalidates any manual edge
   // drags from before — those overrides were keyed to the previous run's
@@ -841,6 +907,43 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
     }
   };
  
+  const shownFillers = (targetType === 'track' ? trackClips : activeClip ? [activeClip] : EMPTY_ARRAY)
+    .flatMap((clip) => (fillersByClip[clip.id] || EMPTY_ARRAY).map((filler) => ({ clip, filler })));
+
+  const renderFillerEntry = ({ clip, filler }) => {
+    const key = `${clip.id}:${filler.start}`;
+    const isCut = !keptFillers.has(key);
+    const toggle = () => setKeptFillers((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+    return (
+      <div key={key} className={`pause-entry ${isCut ? 'cut' : 'kept'}`} onClick={toggle}>
+        <input type="checkbox" checked={isCut} onChange={toggle} onClick={(e) => e.stopPropagation()} />
+        <div className="pause-time">
+          <span>{formatTime(filler.start)}</span>
+          <ArrowRight size={9} />
+          <span>{formatTime(filler.end)}</span>
+          <span className="pause-length">({filler.duration.toFixed(2)}s)</span>
+        </div>
+        <button
+          type="button"
+          className="audition-reset-btn"
+          title="Listen to it"
+          aria-label="Listen to it"
+          onClick={(e) => {
+            e.stopPropagation();
+            playFiller(voiceSourceOf(clip, mediaAssets), filler).catch((err) => setFillerStatus(String(err?.message || err)));
+          }}
+        >
+          <Play size={11} />
+        </button>
+        <span className={`pause-badge ${isCut ? 'badge-cut' : 'badge-keep'}`}>{isCut ? 'Cut' : 'Keep'}</span>
+      </div>
+    );
+  };
+
   const renderPauseEntry = (key, interval) => {
     const isChecked = !disabledCutIds.has(key);
     return (
@@ -1152,6 +1255,59 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
           )}
         </div>
  
+        {/* Filler sounds */}
+        <div className="silence-toggles-card">
+          <label className="silence-toggle-item">
+            <input
+              type="checkbox"
+              checked={cutFillers}
+              onChange={(e) => setCutFillers(e.target.checked)}
+              disabled={!isEnabled}
+            />
+            <span>
+              <MessageCircleOff size={11} style={{ display: 'inline', marginRight: 4 }} />
+              Also cut &quot;umm / uhh / えー&quot;
+            </span>
+          </label>
+        </div>
+        {isEnabled && cutFillers && (
+          <>
+            <div className="silence-control-card">
+              <div className="control-header">
+                <div className="control-label">
+                  <Sliders size={12} className="text-cyan" />
+                  <span>Filler Sensitivity</span>
+                </div>
+                <span className="control-readout">{Math.round(fillerSensitivity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={fillerSensitivity}
+                onChange={(e) => setFillerSensitivity(parseFloat(e.target.value))}
+                className="silence-slider"
+                aria-label="Filler sensitivity"
+              />
+              <span className="control-desc">
+                Finds sounds held steady, in any language. A drawn-out word can sound the same: listen, and uncheck it.
+              </span>
+            </div>
+            <div className="silence-pauses-section">
+              <div className="pauses-section-header">
+                <span>Filler Sounds ({shownFillers.length}){fillerStatus === 'busy' ? ' — listening…' : ''}</span>
+                <span className="pauses-section-sub">Uncheck to keep</span>
+              </div>
+              <div className="pauses-list">
+                {shownFillers.length === 0
+                  ? <div className="pauses-empty-state">{fillerStatus === 'busy' ? 'Listening…' : fillerStatus || 'None found. Try a higher sensitivity.'}</div>
+                  : shownFillers.map(renderFillerEntry)}
+              </div>
+            </div>
+          </>
+        )}
+
         {/* Detected Pauses Checklist */}
         <div className="silence-pauses-section">
           <div className="pauses-section-header">
@@ -1208,7 +1364,7 @@ export const SilenceRemoverPanel = memo(function SilenceRemoverPanel({
           disabled={!isEnabled || pauseCount === 0}
         >
           <Scissors size={13} />
-          Cut Silence ({pauseCount} pauses)
+          {cutFillers ? `Cut ${pauseCount} parts` : `Cut Silence (${pauseCount} pauses)`}
         </button>
       </div>
       </div>

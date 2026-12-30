@@ -64,6 +64,24 @@ _Avoid_: Backdrop, source, background
 A sound effect a script places at a moment of its own clip. It is heard on a mixer track like any audio clip, in the preview and in the export, but is not a clip on the timeline.
 _Avoid_: One-shot, SFX clip, trigger
 
+### Video tools
+
+**Video Effects**:
+The colour correction and green screen settings of one video clip. They can be animated and look the same in the preview and the export.
+_Avoid_: Filter, grade, LUT
+
+**Motion Tracking**:
+Following one boxed area of a video (a face, a hand) through time and writing the path as keyframes on a Follower.
+_Avoid_: Motion capture, stabilisation
+
+**Follower**:
+The clip (text, shape, sticker) that moves with a tracked area.
+_Avoid_: Target, child, attachment
+
+**Filler**:
+A held sound such as "umm" or "eeto" that carries no words. It is found by its sound, not by speech recognition, so the user checks the finds before cutting.
+_Avoid_: Silence, pause, stop word
+
 ### AI editing
 
 **Skill**:

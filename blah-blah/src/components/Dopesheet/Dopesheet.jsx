@@ -7,12 +7,13 @@ import {
   Undo2, Redo2, Scissors, Trash2, Copy, Magnet,
   Activity, ClipboardPaste, Plus, Navigation, CornerDownRight,
   ArrowLeftRight, Clock, FastForward, Camera,
-  List, TrendingUp, Maximize2, Eraser,
+  List, TrendingUp, Maximize2, Eraser, Palette,
 } from 'lucide-react';
 import {
   getTransformFieldGroups, TEXT_RENDERER_FIELDS,
   CAMERA_FIELDS, SHAPE_RENDERER_FIELDS,
 } from '../inspector/InspectorField';
+import { VIDEO_EFFECTS_FIELDS } from '../../engine/videoEffects';
 import { extractScriptProps } from '../../engine/scriptRunner';
 import {
   trackKeyFor, getFieldKeyframes, setKeyframe, removeKeyframe,
@@ -58,6 +59,7 @@ const GROUP_ICONS = {
   TextRenderer: Type,
   ShapeRenderer: Square,
   Camera: Camera,
+  VideoEffects: Palette,
 };
 
 const PIXELS_PER_SECOND = 60;
@@ -93,6 +95,9 @@ function fieldSchemaForComponent(component, scripts) {
   if (component.type === 'ShapeRenderer') {
     return SHAPE_RENDERER_FIELDS;
   }
+  if (component.type === 'VideoEffects') {
+    return VIDEO_EFFECTS_FIELDS;
+  }
   if (isScriptComponent(component)) {
     const scriptDef = scripts.find((s) => s.id === component.scriptId);
     if (!scriptDef) return [];
@@ -113,6 +118,7 @@ function groupLabel(component, scripts) {
   if (component.type === 'Transform') return 'Transform';
   if (component.type === 'Camera') return '3D Camera';
   if (component.type === 'ShapeRenderer') return 'Shape';
+  if (component.type === 'VideoEffects') return 'Colour & Green Screen';
   if (component.scriptId) {
     const scriptDef = scripts.find((s) => s.id === component.scriptId);
     return component.scriptName || scriptDef?.name || component.type;

@@ -1,0 +1,23 @@
+/* Colour & Green Screen and Motion Tracking cards. */
+.video-tools-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.video-tools-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.video-tools-row {
+  display: grid;
+  grid-template-columns: clamp(72px, 28%, 112px) 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.video-tools-body .hint-text-sm {
+  margin: 0;
+}
